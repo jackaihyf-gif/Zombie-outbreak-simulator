@@ -34,7 +34,7 @@ export type TacticalTool =
 
 export type AgentRole = 'civilian' | 'infected' | 'police' | 'medic';
 
-export type ZombieVariant = 'standard' | 'runner' | 'brute' | 'tyrant';
+export type ZombieVariant = 'standard' | 'runner' | 'brute' | 'stalker' | 'armored' | 'tyrant';
 
 export type DoorDamageStage = 0 | 1 | 2 | 3 | 4;
 
@@ -194,15 +194,18 @@ export interface LabContainmentPodData {
 
 export interface LabDeviceData {
   id: number;
-  kind: 'cryo_valve' | 'turret_console' | 'backup_generator';
+  kind: 'cryo_valve' | 'turret_console' | 'backup_generator' | 'ops_gate_console';
   x: number;
   z: number;
+  floorY?: number;
   label: string;
   state: 'ready' | 'active' | 'cooldown' | 'completed';
   timer: number;
   maxDuration: number;
   cooldown: number;
   cooldownDuration: number;
+  ammoRemaining?: number;
+  maxAmmo?: number;
   zoneZMin: number;
   zoneZMax: number;
 }
@@ -211,6 +214,10 @@ export interface ExtractionApcData {
   active: boolean;
   x: number;
   z: number;
+  floorY?: number;
+  startX?: number;
+  tunnelGateX?: number;
+  exitX?: number;
   startZ: number;
   tunnelGateZ: number;
   exitZ: number;
@@ -412,13 +419,18 @@ export interface FirstPersonState {
     label: string;
     state: LabDeviceData['state'];
     cooldown: number;
+    ammoRemaining?: number;
+    maxAmmo?: number;
   } | null;
+  weldProgress?: number;
+  timedGateTimer?: number;
   bossHud?: {
     name: string;
     hp: number;
     maxHp: number;
     phase: 1 | 2;
-    state: 'stalking' | 'enraged' | 'staggered' | 'charging';
+    state: 'stalking' | 'enraged' | 'staggered' | 'charging' | 'downed';
+    downedRemaining?: number;
     dist: number;
   } | null;
   waypointX: number;
@@ -496,6 +508,14 @@ export interface InteriorDoorData {
   isGlass: boolean;
   isAirlock?: boolean;
   airlockLine?: 1 | 2 | 3;
+  floorY?: number;
+  doorKind?: 'glass' | 'pressure' | 'timed';
+  zoneFloor?: 'B4' | 'B3' | 'B2' | 'B1' | 'G0';
+  welded?: boolean;
+  weldProgress?: number;
+  openTimer?: number;
+  maxOpenTimer?: number;
+  openFraction?: number;
   manualLockUntil?: number;
   isLocked: boolean;
   isBroken: boolean;
@@ -505,7 +525,17 @@ export interface InteriorDoorData {
 }
 
 export interface BuildingInteriorData {
-  theme: 'mart' | 'clinic' | 'hospital' | 'terminal' | 'lab_cryo' | 'lab_bio' | 'lab_armory' | 'lab_airlock';
+  theme:
+    | 'mart'
+    | 'clinic'
+    | 'hospital'
+    | 'terminal'
+    | 'lab_cryo'
+    | 'lab_bio'
+    | 'lab_armory'
+    | 'lab_airlock'
+    | 'lab_dorm'
+    | 'lab_medical';
   floorHeight: number;
   walls: InteriorBox[];
   props: InteriorBox[];
@@ -658,6 +688,8 @@ export interface AgentData {
   bossPhase?: 1 | 2;
   bossStaggerDamage?: number;
   bossKneelTimer?: number;
+  bossDownedTimer?: number;
+  bossDownCount?: number;
   bossRoarCooldown?: number;
   bossChargeCooldown?: number;
   bossChargeTimer?: number;
@@ -665,6 +697,15 @@ export interface AgentData {
   bossChargeDirZ?: number;
   bossStepAccum?: number;
   slowedTimer?: number;
+  pounceTimer?: number;
+  pounceWindup?: number;
+  pounceStartX?: number;
+  pounceStartY?: number;
+  pounceStartZ?: number;
+  pounceTargetX?: number;
+  pounceTargetY?: number;
+  pounceTargetZ?: number;
+  climbingShaftId?: string | null;
 }
 
 export interface VehicleData {
@@ -749,7 +790,8 @@ export interface VisualEffectEvent {
     | 'window_shatter'
     | 'door_pound'
     | 'car_alarm_pulse'
-    | 'cryo_mist';
+    | 'cryo_mist'
+    | 'weld_spark';
   x: number;
   z: number;
   y?: number;

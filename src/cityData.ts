@@ -22,20 +22,17 @@ import {
 import {
   createInitialLabPods,
   getBsl4DistrictAtPos,
-  LAB_AIRLOCK_ROOMS,
-  LAB_AIRLOCK_ZS,
-  LAB_CEILING_Y,
+  LAB_DOORS,
   LAB_HALF_X,
   LAB_HALF_Z,
   LAB_HAZARD_PLACEMENTS,
-  LAB_INTERIOR_ROOMS,
   LAB_REACTOR_CORE,
   LAB_ROAD_XS,
   LAB_ROAD_ZS,
   LAB_SKYBRIDGES,
-  LAB_SOLID_BULKHEADS,
   LAB_WALL_DEFS,
-  LAB_WAYFINDING_SIGNS
+  LAB_WAYFINDING_SIGNS,
+  LAB_WAYPOINTS_3D
 } from './bsl4Lab';
 import { SeededRNG } from './rng';
 import { KTX_LAST_LINE_Z } from './ktxTerminal';
@@ -2982,133 +2979,10 @@ export class CityLayout {
     this.skybridges = LAB_SKYBRIDGES.map((sb) => ({ ...sb, ladderXs: sb.ladderXs ? [...sb.ladderXs] : undefined }));
     this.labPods = createInitialLabPods();
     this.labReactorCore = { ...LAB_REACTOR_CORE };
-    this.precinctPos = { x: -23, z: 50 };
-    this.hospitalPos = { x: 23, z: 50 };
-    this.evacSpawnPoints = [{ x: 0, z: 146 }];
-
-    // 7 walkable interconnected underground lab suites + 9 Decontamination Airlock Chambers (3 bulkhead lines)
-    for (const spec of [...LAB_INTERIOR_ROOMS, ...LAB_AIRLOCK_ROOMS]) {
-      const bld = this.addBuilding({
-        id: spec.id,
-        name: spec.name,
-        district: spec.district,
-        blockRow: spec.row,
-        blockCol: spec.col,
-        x: spec.x,
-        z: spec.z,
-        width: spec.width,
-        depth: spec.depth,
-        height: spec.height,
-        doorSide: spec.doors[0].side,
-        color: spec.color,
-        accentColor: spec.accentColor,
-        roofType: 'flat',
-        isShelterCapable: !spec.id.startsWith('BLD-LAB-AIRLOCK'),
-        shelterCapacity: spec.shelterCapacity
-      });
-      this.configureWalkableInterior(
-        bld,
-        spec.theme,
-        spec.doors,
-        spec.makeProps(spec.x, spec.z),
-        spec.makeLights(spec.x, spec.z)
-      );
-    }
-
-    // Solid subterranean bedrock & bulkhead partitions sealing every zone perimeter cleanly
-    for (let i = 0; i < LAB_SOLID_BULKHEADS.length; i++) {
-      const sb = LAB_SOLID_BULKHEADS[i];
-      this.addBuilding({
-        id: sb.id,
-        name: sb.name,
-        district: sb.district,
-        blockRow: i,
-        blockCol: 0,
-        x: sb.x,
-        z: sb.z,
-        width: sb.w,
-        depth: sb.d,
-        height: LAB_CEILING_Y,
-        doorSide: sb.x < 0 ? 'E' : 'W',
-        color: sb.color,
-        accentColor: sb.accent,
-        roofType: 'warehouse',
-        isShelterCapable: false,
-        shelterCapacity: 0
-      });
-    }
-
-    // Hazmat freight containers, vault fences & extraction garage cover placed inside enclosed wings
-    const hazmatContainers: Array<[number, number, number, number, boolean]> = [
-      [-9.0, 10.0, 0.05, 0x0e7490, false],
-      [9.0, 10.0, -0.05, 0x1e3a5f, false],
-      [-11.0, 80.0, 0.04, 0xd97706, true],
-      [11.0, 80.0, -0.04, 0x0e7490, true],
-      [-11.0, 95.0, -0.05, 0x991b1b, true],
-      [11.0, 95.0, 0.06, 0x1e3a5f, true],
-      [-14.0, 139.0, 0.22, 0x334155, false],
-      [14.0, 139.0, -0.22, 0x334155, false]
-    ];
-    for (const [cx, cz, rot, color, stacked] of hazmatContainers) {
-      this.addObstacle({
-        x: cx,
-        z: cz,
-        width: 5.2,
-        depth: 2.2,
-        height: stacked ? 4.4 : 2.4,
-        rotationY: rot,
-        kind: 'container',
-        color
-      });
-    }
-
-    const parkourItems: Array<[number, number, number, 'parkour_fence' | 'dumpster']> = [
-      [-14.0, -106.0, 0, 'parkour_fence'],
-      [14.0, -106.0, 0, 'parkour_fence'],
-      [-16.0, -13.0, 0.15, 'dumpster'],
-      [16.0, -13.0, -0.15, 'dumpster'],
-      [-4.0, 38.0, 0, 'parkour_fence'],
-      [4.0, 38.0, 0, 'parkour_fence'],
-      [-21.0, 80.0, 0.08, 'parkour_fence'],
-      [21.0, 80.0, -0.08, 'parkour_fence'],
-      [-9.5, 131.0, 0.15, 'jersey_barrier' as never],
-      [9.5, 131.0, -0.15, 'jersey_barrier' as never]
-    ];
-    for (const [ox, oz, rot, kind] of parkourItems) {
-      const k = kind as StaticObstacleData['kind'];
-      this.addObstacle({
-        x: ox,
-        z: oz,
-        width: k === 'parkour_fence' ? 4.4 : k === 'jersey_barrier' ? 4.0 : 3.0,
-        depth: k === 'parkour_fence' ? 0.42 : k === 'jersey_barrier' ? 0.85 : 1.7,
-        height: k === 'jersey_barrier' ? 1.05 : 1.28,
-        rotationY: rot,
-        kind: k,
-        color: k === 'dumpster' ? 0x1e3a2f : 0x475569
-      });
-    }
-
-    // Garage armored convoy vans (parked near outer sidewalls)
-    this.addObstacle({
-      x: -28.0,
-      z: 144.0,
-      width: 2.3,
-      depth: 6.0,
-      height: 2.35,
-      rotationY: 0.35,
-      kind: 'van',
-      color: 0x334155
-    });
-    this.addObstacle({
-      x: 28.0,
-      z: 144.0,
-      width: 2.3,
-      depth: 6.0,
-      height: 2.35,
-      rotationY: -0.35,
-      kind: 'van',
-      color: 0x334155
-    });
+    this.precinctPos = { x: -5, z: -21 };
+    this.hospitalPos = { x: 18, z: 10 };
+    this.evacSpawnPoints = [];
+    this.interiorDoors = LAB_DOORS.map((d) => ({ ...d }));
 
     for (const hz of LAB_HAZARD_PLACEMENTS) {
       this.addExplosiveHazard(hz);
@@ -3117,50 +2991,26 @@ export class CityLayout {
   }
 
   private buildBsl4NavigationGraph(): void {
-    const addSafeNode = (nx: number, nz: number, isCorner: boolean): number | null => {
-      if (Math.abs(nx) > this.cityHalfX - 1.5 || Math.abs(nz) > this.cityHalfZ - 1.5) return null;
-      if (this.isNavPointBlocked(nx, nz, 0.65)) return null;
-      return this.getOrCreateNode(nx, nz, isCorner);
-    };
-
-    const corridorXs = [-32, -26, -20.5, -16, -12, -4.5, 0, 4.5, 12, 16, 20.5, 26, 32];
-    const corridorZs = [
-      -170, -158, -144, -133,
-      -114, -104, -95,
-      -85, -78, -71,
-      -59, -49, -40, -31, -22,
-      -13, -2, 8, 15,
-      34, 42, 50, 58, 66,
-      74, 84, 93, 103,
-      124, 134, 146, 152
-    ];
-    for (const z of corridorZs) {
-      for (const x of corridorXs) {
-        addSafeNode(x, z, x === -12 || x === 0 || x === 12);
-      }
+    for (let i = 0; i < LAB_WAYPOINTS_3D.length; i++) {
+      const wp = LAB_WAYPOINTS_3D[i];
+      this.navNodes.push({
+        id: wp.id,
+        x: wp.x,
+        z: wp.z,
+        district: getBsl4DistrictAtPos(wp.x, wp.z, wp.y),
+        neighbors: [],
+        isIntersectionCorner: false
+      });
     }
-    // Airlock approach & chamber interior waypoints aligned strictly with Airlocks α / β / γ
-    const airlockAlignedXs: Array<[number, number[]]> = [
-      [LAB_AIRLOCK_ZS[0], [-26, 0, 26]],
-      [LAB_AIRLOCK_ZS[1], [-20, 0, 20]],
-      [LAB_AIRLOCK_ZS[2], [-20.5, 0, 20.5]]
-    ];
-    for (const [az, axList] of airlockAlignedXs) {
-      for (const ax of axList) {
-        for (const dz of [-9, -6, 0, 6, 9]) {
-          addSafeNode(ax, az + dz, false);
+    for (let i = 0; i < LAB_WAYPOINTS_3D.length; i++) {
+      const wp = LAB_WAYPOINTS_3D[i];
+      for (const edge of wp.neighbors) {
+        if (edge.stalkerOnly) continue;
+        if (!this.navNodes[i].neighbors.includes(edge.to)) {
+          this.navNodes[i].neighbors.push(edge.to);
         }
       }
     }
-    // Tunnel ramp extraction waypoints
-    for (const tz of [156, 165, 173]) {
-      addSafeNode(-4, tz, false);
-      addSafeNode(0, tz, false);
-      addSafeNode(4, tz, false);
-    }
-
-    this.addInteriorNavNodes(addSafeNode);
-    this.connectLocalNavNodes(22, 23);
   }
 
   private buildOrganicNavigationGraph(): void {

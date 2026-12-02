@@ -106,11 +106,12 @@ export class ShotTrace {
       }
     }
     for (const door of doors) {
-      if (!door.isLocked || door.isBroken) continue;
+      if (!door.isLocked || door.isBroken || door.doorKind === 'glass') continue;
+      const baseY = door.floorY ?? 0;
       const acrossX = door.side === 'N' || door.side === 'S';
       const halfX = acrossX ? door.width / 2 : 0.1;
       const halfZ = acrossX ? 0.1 : door.width / 2;
-      this.testBox(door.x - halfX, door.x + halfX, 0.2, 2.8, door.z - halfZ, door.z + halfZ, 'metal');
+      this.testBox(door.x - halfX, door.x + halfX, baseY + 0.1, baseY + 2.8, door.z - halfZ, door.z + halfZ, 'metal');
     }
     for (const wall of walls) {
       const half = wall.thickness / 2;
@@ -167,7 +168,7 @@ export class ShotTrace {
     if (city.labReactorCore) {
       const rc = city.labReactorCore;
       if (rc.x + rc.radius >= minX && rc.x - rc.radius <= maxX && rc.z + rc.radius >= minZ && rc.z - rc.radius <= maxZ) {
-        this.testBox(rc.x - rc.radius, rc.x + rc.radius, 0, 8.4, rc.z - rc.radius, rc.z + rc.radius, 'metal');
+        this.testBox(rc.x - rc.radius, rc.x + rc.radius, 0, 5.4, rc.z - rc.radius, rc.z + rc.radius, 'metal');
       }
     }
   }

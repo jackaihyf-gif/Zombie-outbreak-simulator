@@ -1,4 +1,4 @@
-import { LAB_TUNNEL_GATE_Z } from './bsl4Lab';
+import { getBsl4DistrictAtPos, LAB_TUNNEL_GATE_Z } from './bsl4Lab';
 import { KTX_GATES, KTX_GATE_IDS } from './ktxTerminal';
 import { SoundEngine } from './audio';
 import { CameraController } from './camera';
@@ -209,6 +209,13 @@ export class UIController {
   }
 
   private bindEvents(): void {
+    this.defenseGateBarsEl.addEventListener('click', (e) => {
+      const btn = (e.target as HTMLElement | null)?.closest('[data-action="lab-fallback"]');
+      if (btn && this.sim.isLabFacility) {
+        this.sim.orderLabSquadFallback();
+        this.refreshUI();
+      }
+    });
     this.radioPanel.addEventListener('toggle', () => {
       if (this.radioPanel.open) this.radioLog.scrollTop = this.radioLog.scrollHeight;
     });
@@ -1090,11 +1097,18 @@ export class UIController {
         `<span style="color:${l1Color};font-weight:700;">${this.t('L1', '防线 1')} · ${this.worldLabel(stats.line1Status)}</span> • ` +
         `<span style="color:${l2Color};font-weight:700;">${this.t('L2', '防线 2')} · ${this.worldLabel(stats.line2Status)}</span>${l3Tag}${trainTag}`;
     } else if (this.sim.isLabFacility) {
-      const s1 = this.sim.getLabAirlockLineStatus(1);
-      const s2 = this.sim.getLabAirlockLineStatus(2);
-      const s3 = this.sim.getLabAirlockLineStatus(3);
-      const airlockColor = (status: string) =>
-        status === 'BREACHED' ? '#ef4444' : status === 'SEALED' ? '#fbbf24' : '#22c55e';
+      const doorStatus = (doorId: number) => {
+        const d = this.sim.interiorDoors.find((door) => door.id === doorId);
+        if (!d || d.isBroken) return 'BREACHED';
+        if (d.welded) return 'WELDED';
+        return d.isLocked ? 'SEALED' : 'OPEN';
+      };
+      const statusColor = (status: string) =>
+        status === 'BREACHED' ? '#ef4444' : status === 'WELDED' ? '#f97316' : status === 'SEALED' ? '#fbbf24' : '#22c55e';
+      const timed = this.sim.interiorDoors.find((d) => d.doorKind === 'timed');
+      const timedTag = timed && (timed.openTimer ?? 0) > 0
+        ? ` • <span style="color:#facc15;font-weight:700;">⏱ ${this.t(`B1 Exit ${Math.ceil(timed.openTimer!)}s`, `B1 逃生闸 ${Math.ceil(timed.openTimer!)} 秒`)}</span>`
+        : '';
       const apc = this.sim.extractionApc;
       const apcPhase = apc.state === 'STANDBY'
         ? this.t('Standby', '待命')
@@ -1105,10 +1119,14 @@ export class UIController {
         : apc.state === 'DEPARTING'
         ? this.t('Departing', '突围中')
         : this.t('Escaped', '已撤离');
+      const b3s = doorStatus(1);
+      const b2s = doorStatus(8);
+      const b1s = doorStatus(9);
       this.defenseLinesStatusEl.innerHTML =
-        `<span style="color:${airlockColor(s1)};font-weight:700;">${this.t('Airlock α', 'α 气闸')} · ${this.worldLabel(s1)}</span> • ` +
-        `<span style="color:${airlockColor(s2)};font-weight:700;">${this.t('Airlock β', 'β 气闸')} · ${this.worldLabel(s2)}</span> • ` +
-        `<span style="color:${airlockColor(s3)};font-weight:700;">${this.t('Airlock γ', 'γ 气闸')} · ${this.worldLabel(s3)}</span>` +
+        `<span style="color:#38bdf8;font-weight:700;">${this.t(`Front ${this.sim.labFloorFront}`, `防线 ${this.sim.labFloorFront}`)}</span> • ` +
+        `<span style="color:${statusColor(b3s)};font-weight:700;">B3 #1 · ${this.worldLabel(b3s)}</span> • ` +
+        `<span style="color:${statusColor(b2s)};font-weight:700;">B2 #8 · ${this.worldLabel(b2s)}</span> • ` +
+        `<span style="color:${statusColor(b1s)};font-weight:700;">B1 #9 · ${this.worldLabel(b1s)}</span>${timedTag}` +
         ` • 🚐 ${this.t('APC-01', 'APC-01 装甲车')} ${apcPhase} · ${this.t('Aboard', '载客')} ${apc.boardedCount}`;
     } else {
       this.defenseLinesStatusEl.textContent = '';
@@ -1335,7 +1353,7 @@ export class UIController {
     }
     if (this.sim.isLabFacility) {
       for (const door of this.sim.interiorDoors) {
-        if (!door.isAirlock || door.isBroken) continue;
+        if ((door.doorKind !== 'pressure' && door.doorKind !== 'timed') || door.isBroken) continue;
         const critical = door.integrity / door.maxIntegrity < 0.35;
         const underAttack = this.sim.simTime - door.lastHitTime < 4.0;
         if (critical || underAttack) {
@@ -1388,14 +1406,26 @@ export class UIController {
         }
         if (this.fpsBossStateEl) {
           this.fpsBossStateEl.textContent =
-            bh.state === 'staggered'
+            bh.state === 'downed'
+              ? this.t(
+                  `DOWNED (${Math.ceil(bh.downedRemaining ?? 0)}s) — MOVE NOW!`,
+                  `暂时击倒（${Math.ceil(bh.downedRemaining ?? 0)}秒）· 立刻突围！`
+                )
+              : bh.state === 'staggered'
               ? this.t('STAGGERED — SHOOT HEART!', '跪地硬直 · 集火心脏！')
               : bh.state === 'charging'
               ? this.t('CHARGING!', '狂暴冲锋！')
               : bh.state === 'enraged'
               ? this.t('PHASE 2 ENRAGED', '二阶段狂暴')
               : this.t('HUNTING', '猎杀逼近');
-          this.fpsBossStateEl.style.color = bh.state === 'staggered' ? '#4ade80' : bh.state === 'charging' ? '#f87171' : '#fde047';
+          this.fpsBossStateEl.style.color =
+            bh.state === 'downed'
+              ? '#38bdf8'
+              : bh.state === 'staggered'
+              ? '#4ade80'
+              : bh.state === 'charging'
+              ? '#f87171'
+              : '#fde047';
         }
         if (this.fpsBossHpTextEl) this.fpsBossHpTextEl.textContent = `${bh.hp}/${bh.maxHp}`;
         if (this.fpsBossHpFillEl) this.fpsBossHpFillEl.style.width = `${pct}%`;
@@ -1438,15 +1468,20 @@ export class UIController {
     );
     const distance = this.t(`${distToGoal}m`, `${distToGoal} 米`);
     const roleName = this.t(...PLAYER_ROLE_NAMES[fp.role]);
+    const labFloorLabel = this.sim.isLabFacility && player
+      ? ` · ${this.worldLabel(getBsl4DistrictAtPos(player.x, player.z, player.climbY))}`
+      : '';
     this.fpsObjectiveEl.textContent = weapon
       ? activeMission
         ? `${compassArrow} ${activeMission.kind === 'hold' ? this.t('Hold', '守住') : this.t('Clear', '清剿')} · ${this.worldLabel(activeMission.district)} (${distance})${chaseTag}`
-        : `${roleName}${chaseTag}`
+        : `${roleName}${labFloorLabel}${chaseTag}`
       : `${compassArrow} ${wpLabel} (${distance})${locTag}${chaseTag}`;
 
     const seconds = Math.ceil(activeMission?.remaining ?? 0);
     const levelHint = activeMission && player && Math.abs(activeMission.y - player.climbY) > 1.5
-      ? activeMission.y > player.climbY ? this.t(' · Wall top', ' · 目标在墙顶') : this.t(' · Ground level', ' · 目标在地面')
+      ? this.sim.isLabFacility
+        ? activeMission.y > player.climbY ? this.t(' · Upper floor', ' · 目标在上一层') : this.t(' · Lower floor', ' · 目标在下一层')
+        : activeMission.y > player.climbY ? this.t(' · Wall top', ' · 目标在墙顶') : this.t(' · Ground level', ' · 目标在地面')
       : '';
     this.fpsMissionDetailEl.textContent = !weapon ? ''
       : activeMission
@@ -1525,11 +1560,11 @@ export class UIController {
           : apc.state === 'DEPARTING'
           ? this.t('ESCAPING TUNNEL', '正在冲破撤离隧道')
           : this.t('ESCAPED', '已成功撤离');
-      const s1 = this.sim.getLabAirlockLineStatus(1);
-      const s2 = this.sim.getLabAirlockLineStatus(2);
-      const s3 = this.sim.getLabAirlockLineStatus(3);
-      const linesSummary = `α ${this.worldLabel(s1)} / β ${this.worldLabel(s2)} / γ ${this.worldLabel(s3)}`;
-      this.fpsTrainStatusEl.textContent = `${this.t('APC-01', 'APC-01 装甲撤离车')} · ${apcPhase} • ${this.t('Aboard', '车载')} ${apc.boardedCount} • ${linesSummary}`;
+      const timedTag =
+        (fp.timedGateTimer ?? 0) > 0
+          ? this.t(` • ⏱ Exit ${Math.ceil(fp.timedGateTimer!)}s`, ` · ⏱ 逃生门 ${Math.ceil(fp.timedGateTimer!)} 秒`)
+          : '';
+      this.fpsTrainStatusEl.textContent = `${this.t('APC-01', 'APC-01 装甲撤离车')} · ${apcPhase} • ${this.t('Aboard', '车载')} ${apc.boardedCount} • ${this.t(`Front ${this.sim.labFloorFront}`, `防线 ${this.sim.labFloorFront}`)}${timedTag}`;
     } else {
       this.fpsTrainStatusEl.textContent = weapon ? '' : this.t('Reach evacuation safely', '安全抵达撤离区');
     }
@@ -1647,17 +1682,23 @@ export class UIController {
     } else if (fp.nearLabDevice) {
       const dev = fp.nearLabDevice;
       const dLabel = this.worldLabel(dev.label);
+      const ammoTag =
+        dev.ammoRemaining !== undefined
+          ? this.t(` (${dev.ammoRemaining}/${dev.maxAmmo ?? 250} rds)`, `（余弹 ${dev.ammoRemaining}/${dev.maxAmmo ?? 250}）`)
+          : '';
       if (dev.state === 'ready') {
         this.fpsInteractPromptEl.textContent =
           dev.kind === 'cryo_valve'
             ? this.t(`Press [E] to purge ${dLabel} (Slow Infected)`, `按 E 开启${dLabel}（低温减速感染者）`)
             : dev.kind === 'turret_console'
-            ? this.t(`Press [E] to activate ${dLabel} (25s Overwatch)`, `按 E 启动${dLabel}（自动机枪塔掩护 25 秒）`)
-            : this.t(`Press [E] to start ${dLabel} (Light Bay & -15s APC)`, `按 E 启动${dLabel}（恢复供电且缩短 APC 预热 15 秒）`);
+            ? this.t(`Press [E] to activate ${dLabel}${ammoTag}`, `按 E 启动${dLabel}${ammoTag}`)
+            : dev.kind === 'ops_gate_console'
+            ? this.t(`Press [E] to trigger 18s Extraction Blast Gate`, `按 E 触发 18 秒撤离防爆门倒计时`)
+            : this.t(`Press [E] to start ${dLabel} (-15s APC Warmup)`, `按 E 启动${dLabel}（缩短 APC 预热 15 秒）`);
         this.fpsInteractPromptEl.style.borderColor = '#22d3ee';
         this.fpsInteractPromptEl.style.color = '#cffafe';
       } else if (dev.state === 'active') {
-        this.fpsInteractPromptEl.textContent = this.t(`${dev.label} ACTIVE`, `${dLabel}运转中`);
+        this.fpsInteractPromptEl.textContent = this.t(`${dev.label} ACTIVE${ammoTag}`, `${dLabel}运转中${ammoTag}`);
         this.fpsInteractPromptEl.style.borderColor = '#4ade80';
         this.fpsInteractPromptEl.style.color = '#bbf7d0';
       } else if (dev.state === 'cooldown') {
@@ -1668,7 +1709,7 @@ export class UIController {
         this.fpsInteractPromptEl.style.borderColor = '#f59e0b';
         this.fpsInteractPromptEl.style.color = '#fde68a';
       } else {
-        this.fpsInteractPromptEl.textContent = this.t(`${dev.label} ONLINE`, `${dLabel}已持续供电`);
+        this.fpsInteractPromptEl.textContent = this.t(`${dev.label} ONLINE${ammoTag}`, `${dLabel}已持续供电${ammoTag}`);
         this.fpsInteractPromptEl.style.borderColor = '#22c55e';
         this.fpsInteractPromptEl.style.color = '#bbf7d0';
       }
@@ -1689,12 +1730,64 @@ export class UIController {
       this.fpsInteractPromptEl.style.display = 'block';
     } else if (door) {
       const pct = Math.max(1, Math.ceil((door.integrity / door.maxIntegrity) * 100));
-      this.fpsInteractPromptEl.textContent = this.t(
-        `Press [E] to ${door.isLocked ? 'UNLOCK' : 'LOCK'} ${door.label} (${pct}%)`,
-        `按 E ${door.isLocked ? '解锁' : '锁上'} ${this.worldLabel(door.label)}（${pct}%）`
-      );
-      this.fpsInteractPromptEl.style.borderColor = '#f59e0b';
-      this.fpsInteractPromptEl.style.color = '#fde68a';
+      if (door.doorKind === 'timed') {
+        if ((door.openTimer ?? 0) > 0) {
+          this.fpsInteractPromptEl.textContent = this.t(
+            `⏱ OPENING IN ${Math.ceil(door.openTimer!)}s — HOLD B1 OPS!`,
+            `⏱ 逃生防爆门开启倒计时 ${Math.ceil(door.openTimer!)} 秒 — 守住指挥室！`
+          );
+          this.fpsInteractPromptEl.style.borderColor = '#facc15';
+          this.fpsInteractPromptEl.style.color = '#fef08a';
+        } else {
+          this.fpsInteractPromptEl.textContent = this.t(
+            `Press [E] to trigger 18s ${door.label}`,
+            `按 E 触发 18 秒延时开启 ${this.worldLabel(door.label)}`
+          );
+          this.fpsInteractPromptEl.style.borderColor = '#f59e0b';
+          this.fpsInteractPromptEl.style.color = '#fde68a';
+        }
+      } else if (door.doorKind === 'pressure') {
+        if (door.welded) {
+          this.fpsInteractPromptEl.textContent = this.t(
+            `🔧 WELDED SHUT — ${door.label} (${pct}%)`,
+            `🔧 已永久焊死 — ${this.worldLabel(door.label)}（${pct}%）`
+          );
+          this.fpsInteractPromptEl.style.borderColor = '#f97316';
+          this.fpsInteractPromptEl.style.color = '#fed7aa';
+        } else if (door.isLocked && (fp.weldProgress ?? 0) > 0.12) {
+          const wPct = Math.min(100, Math.round((fp.weldProgress ?? 0) * 100));
+          this.fpsInteractPromptEl.textContent = this.t(
+            `🔥 WELDING ${wPct}% — KEEP HOLDING [E]!`,
+            `🔥 正在焊接加固 ${wPct}% — 持续按住 E！`
+          );
+          this.fpsInteractPromptEl.style.borderColor = '#f97316';
+          this.fpsInteractPromptEl.style.color = '#fed7aa';
+        } else if (door.isLocked) {
+          this.fpsInteractPromptEl.textContent = this.t(
+            `[E] Tap: Open | Hold [E] 1.5s: Weld Shut (${pct}%)`,
+            `短按 E 开门 | 长按 E 1.5 秒永久焊死（${pct}%）`
+          );
+          this.fpsInteractPromptEl.style.borderColor = '#f59e0b';
+          this.fpsInteractPromptEl.style.color = '#fde68a';
+        } else {
+          this.fpsInteractPromptEl.textContent = this.t(
+            `Press [E] to SEAL ${door.label}`,
+            `按 E 关闭防爆门 ${this.worldLabel(door.label)}`
+          );
+          this.fpsInteractPromptEl.style.borderColor = '#f59e0b';
+          this.fpsInteractPromptEl.style.color = '#fde68a';
+        }
+      } else {
+        const noWeldNote = this.sim.isLabFacility && door.doorKind === 'glass' && door.isLocked
+          ? this.t(' · Glass (No Weld)', ' · 玻璃门不可电焊')
+          : '';
+        this.fpsInteractPromptEl.textContent = this.t(
+          `Press [E] to ${door.isLocked ? 'UNLOCK' : 'LOCK'} ${door.label} (${pct}%)${noWeldNote}`,
+          `按 E ${door.isLocked ? '解锁' : '反锁'} ${this.worldLabel(door.label)}（${pct}%）${noWeldNote}`
+        );
+        this.fpsInteractPromptEl.style.borderColor = '#38bdf8';
+        this.fpsInteractPromptEl.style.color = '#bae6fd';
+      }
       this.fpsInteractPromptEl.style.display = 'block';
     } else if (gate) {
       const closing = !gate.isOpen && gate.openFraction > 0;
@@ -2117,6 +2210,12 @@ export class UIController {
         } else if (a.zombieVariant === 'brute') {
           ctx.fillStyle = '#d946ef';
           ctx.fillRect(mx - 2.4, my - 2.4, 4.8, 4.8);
+        } else if (a.zombieVariant === 'armored') {
+          ctx.fillStyle = '#38bdf8';
+          ctx.fillRect(mx - 2.1, my - 2.1, 4.2, 4.2);
+        } else if (a.zombieVariant === 'stalker') {
+          ctx.fillStyle = '#c084fc';
+          ctx.fillRect(mx - 1.8, my - 1.8, 3.6, 3.6);
         } else {
           ctx.fillStyle = a.zombieVariant === 'runner' ? '#fb923c' : '#ef4444';
           ctx.fillRect(mx - 1.5, my - 1.5, 3, 3);
@@ -2229,23 +2328,28 @@ export class UIController {
       bars.push(this.gateBar(this.t('KTX Partition', '站台隔门'), this.sim.ktxGates.transfer));
     }
     if (this.sim.isLabFacility) {
-      const airlockSpecs: Array<{ label: string; bldId: string }> = [
-        { label: this.t('Airlock α', 'α 气密闸'), bldId: 'BLD-LAB-AIRLOCK-1C' },
-        { label: this.t('Airlock β', 'β 气密闸'), bldId: 'BLD-LAB-AIRLOCK-2C' },
-        { label: this.t('Airlock γ', 'γ 气密闸'), bldId: 'BLD-LAB-AIRLOCK-3C' }
+      const floorDoors: Array<{ id: number; label: string }> = [
+        { id: 1, label: this.t('B3 Med #1', 'B3 医疗门 #1') },
+        { id: 8, label: this.t('B2 Stair #8', 'B2 楼梯门 #8') },
+        { id: 9, label: this.t('B1 Ops W #9', 'B1 指挥西门 #9') },
+        { id: 10, label: this.t('B1 Shaft E #10', 'B1 竖井东门 #10') },
+        { id: 11, label: this.t('B1 Timed #11', 'B1 延时逃生闸 #11') }
       ];
-      for (const spec of airlockSpecs) {
-        const doors = this.sim.interiorDoors.filter((d) => d.buildingId === spec.bldId);
-        if (doors.length === 0) continue;
-        const worst = doors.reduce((a, b) => (a.integrity / a.maxIntegrity <= b.integrity / b.maxIntegrity ? a : b));
-        const anyLocked = doors.some((d) => d.isLocked);
+      for (const spec of floorDoors) {
+        const d = this.sim.interiorDoors.find((door) => door.id === spec.id);
+        if (!d) continue;
         bars.push(this.gateBar(spec.label, {
-          open: !anyLocked,
-          breached: worst.isBroken,
-          integrity: worst.integrity,
-          maxIntegrity: worst.maxIntegrity,
-          lastDamagedAt: worst.lastHitTime
+          open: !d.isLocked && !d.isBroken,
+          breached: d.isBroken,
+          integrity: d.integrity,
+          maxIntegrity: d.maxIntegrity,
+          lastDamagedAt: d.lastHitTime
         }));
+      }
+      if (this.sim.labFloorFront !== 'G0') {
+        bars.push(
+          `<button type="button" data-action="lab-fallback" class="gate-fallback-btn" style="padding:3px 8px;border-radius:4px;border:1px solid #f59e0b;background:rgba(120,53,15,0.75);color:#fde68a;font-size:11px;font-weight:700;cursor:pointer;">${this.t(`⬇ Fall Back (${this.sim.labFloorFront})`, `⬇ 逐层撤退（当前 ${this.sim.labFloorFront}）`)}</button>`
+        );
       }
     }
     this.defenseGateBarsEl.hidden = bars.length === 0;

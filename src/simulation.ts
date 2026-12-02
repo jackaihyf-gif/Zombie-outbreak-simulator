@@ -1,11 +1,26 @@
 import {
   createInitialLabDevices,
-  LAB_AIRLOCK_ZS,
+  findLabPath3D,
+  getBsl4DistrictAtPos,
+  LAB_APC_FAST_WARMUP_SECONDS,
+  LAB_APC_START_X,
   LAB_APC_START_Z,
   LAB_APC_WARMUP_SECONDS,
-  LAB_EXIT_Z,
-  LAB_TUNNEL_GATE_Z,
-  LAB_TURRET_POSITIONS
+  LAB_APC_Y,
+  LAB_BOXES,
+  LAB_DOORS,
+  LAB_EXIT_X,
+  LAB_FLOOR_YS,
+  LAB_SHAFTS,
+  LAB_SHOT_FLOORS,
+  LAB_TIMED_GATE_SECONDS,
+  LAB_TUNNEL_GATE_X,
+  LAB_TURRET_POSITIONS,
+  LAB_WAYPOINTS_3D,
+  labCanWalkBetween,
+  labSurfaceAt,
+  labSurfaceHeight,
+  type LabFloorId
 } from './bsl4Lab';
 import { getTrainLayout, KTX_DEPARTURE_SECONDS, KTX_EMERGENCY_INFECTED, KTX_QUARANTINE_SECONDS, KTX_RAIL_EXTENSION,
   TRAIN_BOARDING_X, TRAIN_NOSE_LENGTH, TRAIN_SEAT_SIDES, TRAIN_WIDTH } from './trainLayout';
@@ -142,7 +157,9 @@ export type SoundTrigger = (
     | 'tyrant_step'
     | 'lab_cryo'
     | 'lab_generator'
-    | 'lab_turret',
+    | 'lab_turret'
+    | 'lab_weld'
+    | 'stalker_screech',
   x: number,
   z: number
 ) => void;
@@ -236,8 +253,11 @@ export class OutbreakSimulation {
   public labDevices: LabDeviceData[] = [];
   public labPowerRestored = false;
   public tyrantAgentId: number | null = null;
+  public labFloorFront: LabFloorId = 'B4';
   private nextAirlockOrderCheck = 0;
   private labAirlockBreachNotified = new Set<number>();
+  private lastLabWeldSound = -9;
+  private labPaths3D = new WeakMap<AgentData, Array<{ x: number; y: number; z: number; viaShaft?: boolean }>>();
   private turretFireCooldowns: [number, number] = [0, 0];
   public extractionApc!: ExtractionApcData;
   private labFlickerCooldown = 14;
@@ -329,6 +349,31 @@ export class OutbreakSimulation {
     );
   }
 
+  private requestLabPath(
+    agent: AgentData,
+    goalX: number,
+    goalY: number,
+    goalZ: number,
+    allowLockedDoors = false
+  ): Vec2[] | null {
+    if (this.pathsComputedThisTick >= 36) return null;
+    this.pathsComputedThisTick++;
+    const canUseShafts = agent.role === 'infected' && agent.zombieVariant === 'stalker';
+    const path3d = findLabPath3D(
+      agent.x,
+      agent.climbY,
+      agent.z,
+      goalX,
+      goalY,
+      goalZ,
+      canUseShafts,
+      this.interiorDoors,
+      allowLockedDoors
+    );
+    this.labPaths3D.set(agent, path3d);
+    return path3d.map((pt) => ({ x: pt.x, z: pt.z }));
+  }
+
   constructor(config: ScenarioConfig) {
     this.config = { ...config };
     this.rng = new SeededRNG(this.config.seed);
@@ -385,16 +430,21 @@ export class OutbreakSimulation {
     this.labDevices = this.config.mapId === 'bsl4_lab' ? createInitialLabDevices() : [];
     this.labPowerRestored = false;
     this.tyrantAgentId = null;
+    this.labFloorFront = 'B4';
     this.turretFireCooldowns = [0, 0];
     this.labFlickerCooldown = 12;
     this.labPodBreachBannerSent = false;
     this.extractionApc = {
       active: this.config.mapId === 'bsl4_lab',
-      x: 0,
+      x: LAB_APC_START_X,
       z: LAB_APC_START_Z,
+      floorY: LAB_APC_Y,
+      startX: LAB_APC_START_X,
+      tunnelGateX: LAB_TUNNEL_GATE_X,
+      exitX: LAB_EXIT_X,
       startZ: LAB_APC_START_Z,
-      tunnelGateZ: LAB_TUNNEL_GATE_Z,
-      exitZ: LAB_EXIT_Z,
+      tunnelGateZ: LAB_APC_START_Z,
+      exitZ: LAB_EXIT_X,
       state: 'STANDBY',
       timer: LAB_APC_WARMUP_SECONDS,
       warmupDuration: LAB_APC_WARMUP_SECONDS,
@@ -585,6 +635,8 @@ export class OutbreakSimulation {
       nearExtractionApc: null,
       insideExtractionApc: false,
       nearLabDevice: null,
+      weldProgress: 0,
+      timedGateTimer: 0,
       bossHud: null,
       waypointX: 0,
       waypointZ: 0,
@@ -686,12 +738,13 @@ export class OutbreakSimulation {
       }
     }
     if (this.config.mapId === 'bsl4_lab') {
-      addGround(0, -108);
-      addGround(0, -40);
-      addGround(-23, 50);
-      addGround(23, 50);
-      addGround(18, 90);
-      addGround(-12, 138);
+      this.ammoCaches.push(
+        { id: this.nextEntityId++, x: 19.5, y: LAB_FLOOR_YS.B3, z: 11.5, readyAt: 0 },
+        { id: this.nextEntityId++, x: -20.0, y: LAB_FLOOR_YS.B2, z: -3.5, readyAt: 0 },
+        { id: this.nextEntityId++, x: -2.0, y: LAB_FLOOR_YS.B1, z: -25.8, readyAt: 0 },
+        { id: this.nextEntityId++, x: 22.0, y: LAB_FLOOR_YS.G0, z: -16.0, readyAt: 0 }
+      );
+      return;
     }
     if (this.defenseWalls.length === 0) {
       for (const x of [-0.52, 0.52]) {
@@ -843,28 +896,28 @@ export class OutbreakSimulation {
     const isWwzBusan = this.config.id === 'wwz_busan';
     const isSuper = this.config.id === 'super_spreader';
 
-    // BSL-4 Lab uses indoor ground security checkpoints behind Airlocks α / β / γ (zero outdoor wall guards)
-    const labPosts: Array<{ x: number; z: number; isSwat: boolean }> = isLab ? [
-      { x: -26, z: -112, isSwat: false },
-      { x: -2.2, z: -112, isSwat: false },
-      { x: 2.2, z: -112, isSwat: false },
-      { x: 26, z: -112, isSwat: false },
-      { x: -12, z: -16, isSwat: true },
-      { x: 12, z: -16, isSwat: true },
-      { x: -20, z: 33, isSwat: false },
-      { x: -2.5, z: 33, isSwat: true },
-      { x: 2.5, z: 33, isSwat: true },
-      { x: 20, z: 33, isSwat: false },
-      { x: -7.5, z: 45, isSwat: false },
-      { x: 7.5, z: 45, isSwat: false },
-      { x: -20.5, z: 124, isSwat: false },
-      { x: -6, z: 124, isSwat: false },
-      { x: 6, z: 124, isSwat: false },
-      { x: 20.5, z: 124, isSwat: false },
-      { x: -12, z: 132, isSwat: false },
-      { x: 12, z: 132, isSwat: false },
-      { x: -3.2, z: 135, isSwat: true },
-      { x: 3.2, z: 135, isSwat: true }
+    // BSL-4 Site-04: indoor multi-floor security checkpoints across B3 / B2 / B1 / G0 (zero wall guards)
+    const labPosts: Array<{ x: number; y: number; z: number; isSwat: boolean }> = isLab ? [
+      { x: 15.2, y: 4.5, z: 5.5, isSwat: false },
+      { x: 17.0, y: 4.5, z: 5.5, isSwat: false },
+      { x: 18.0, y: 4.5, z: 20.5, isSwat: false },
+      { x: 8.5, y: 4.5, z: 20.5, isSwat: false },
+      { x: 0.0, y: 7.2, z: 2.5, isSwat: true },
+      { x: -8.0, y: 7.2, z: 0.0, isSwat: true },
+      { x: -16.5, y: 7.2, z: -1.5, isSwat: false },
+      { x: -20.5, y: 7.2, z: -7.5, isSwat: false },
+      { x: -16.5, y: 7.2, z: 8.5, isSwat: false },
+      { x: -14.5, y: 10.2, z: -21.5, isSwat: true },
+      { x: -10.5, y: 10.2, z: -17.5, isSwat: true },
+      { x: -2.0, y: 10.2, z: -16.0, isSwat: false },
+      { x: 4.8, y: 10.2, z: -16.2, isSwat: false },
+      { x: 5.5, y: 10.2, z: -21.0, isSwat: false },
+      { x: 20.0, y: 13.5, z: -23.0, isSwat: true },
+      { x: 20.0, y: 13.5, z: -19.0, isSwat: true },
+      { x: 26.5, y: 13.5, z: -16.0, isSwat: false },
+      { x: 31.0, y: 13.5, z: -25.0, isSwat: false },
+      { x: 15.0, y: 4.5, z: 12.5, isSwat: false },
+      { x: -21.0, y: 7.2, z: -2.5, isSwat: false }
     ] : [];
 
     const startingWallGuards = INITIAL_WALL_GUARDS_PER_GATE + WALL_OUTER_POST_SLOTS;
@@ -895,21 +948,20 @@ export class OutbreakSimulation {
 
     const civCount = Math.max(30, totalPop - policeCount - medicCount - initialInfCount);
 
-    const line1Z = this.city.wallDefs[0]?.z ?? (isLab ? LAB_AIRLOCK_ZS[0] : -56);
-    const southNodes = this.city.navNodes.filter((n) => n.z > (isCitadel ? 52 : isLab ? 32 : 18));
-    const northNodes = this.city.navNodes.filter((n) => n.z < (isCitadel || isLab ? line1Z - 6 : -18));
-    const sector1Nodes = this.city.navNodes.filter((n) => n.z < (isCitadel || isLab ? line1Z - 6 : -56));
+    const line1Z = this.city.wallDefs[0]?.z ?? -56;
+    const southNodes = this.city.navNodes.filter((n) => n.z > (isCitadel ? 52 : isLab ? 10 : 18));
+    const northNodes = this.city.navNodes.filter((n) => n.z < (isCitadel ? line1Z - 6 : isLab ? -8 : -18));
+    const sector1Nodes = this.city.navNodes.filter((n) => n.z < (isCitadel ? line1Z - 6 : isLab ? 8 : -56));
     const populationNodes = isCitadel
       ? this.city.navNodes.filter((n) => n.z < KTX_LAST_LINE_Z - 2)
-      : isLab
-      ? this.city.navNodes.filter((n) =>
-          n.z < 108 &&
-          n.z > -115 &&
-          Math.abs(n.z - LAB_AIRLOCK_ZS[0]) > 6.5 &&
-          Math.abs(n.z - LAB_AIRLOCK_ZS[1]) > 6.5 &&
-          Math.abs(n.z - LAB_AIRLOCK_ZS[2]) > 6.5
-        )
       : this.city.navNodes;
+
+    const labPatrolPts: Array<{ x: number; y: number; z: number }> = [
+      { x: 18.0, y: 4.5, z: 12.0 },
+      { x: -16.5, y: 7.2, z: 6.5 },
+      { x: -6.0, y: 10.2, z: -21.0 },
+      { x: 24.0, y: 13.5, z: -21.0 }
+    ];
 
     // 1. Police & SWAT
     const swatCount = isLab ? 6 : Math.max(2, Math.floor(policeCount * 0.28));
@@ -918,6 +970,7 @@ export class OutbreakSimulation {
         ? i < labPosts.length ? labPosts[i].isSwat : false
         : i < swatCount;
       let node;
+      let labSpawnY = 0;
       if (i < wallGuardCount) {
         const g = this.blastGates[i % this.blastGates.length];
         node = this.city.findNearestNode(g.x + this.rng.range(-3, 3), g.z + 6.5);
@@ -929,33 +982,33 @@ export class OutbreakSimulation {
       } else if (i < wallGuardCount + groundGuardCount) {
         if (isLab) {
           const lp = labPosts[i];
+          labSpawnY = lp.y;
           node = this.city.findNearestNode(lp.x, lp.z);
         } else {
           const gate = this.blastGates[i % this.blastGates.length];
           node = this.city.findNearestNode(gate.x, gate.z + 7);
         }
       } else if (isLab) {
-        const labPatrolPts: Array<[number, number]> = [
-          [0, -98],
-          [-12, -38],
-          [12, -38],
-          [0, 82]
-        ];
         const pt = labPatrolPts[(i - groundGuardCount) % labPatrolPts.length];
-        node = this.city.findNearestNode(pt[0], pt[1]);
+        labSpawnY = pt.y;
+        node = { x: pt.x, z: pt.z, district: 'BSL-4 Facility' };
       } else if (isTwin && southNodes.length > 0 && this.rng.chance(0.65)) {
         node = this.rng.pick(southNodes);
       } else {
         node = this.rng.pick(populationNodes);
       }
 
-      const jitter = isLab ? 0.6 : 1.2;
+      const jitter = isLab ? 0.45 : 1.2;
       const officer = this.createAgent(
         'police',
-        node.x + this.rng.range(-jitter, jitter),
-        node.z + this.rng.range(-jitter, jitter),
+        (isLab ? (i < labPosts.length ? labPosts[i].x : node.x) : node.x) + this.rng.range(-jitter, jitter),
+        (isLab ? (i < labPosts.length ? labPosts[i].z : node.z) : node.z) + this.rng.range(-jitter, jitter),
         isSwat
       );
+      if (isLab) {
+        officer.climbY = labSpawnY;
+        officer.onTerminalFloor = labSpawnY > 0;
+      }
       if (i < wallGuardCount) {
         const gate = this.blastGates[i % this.blastGates.length];
         const wall = this.defenseWalls.find((candidate) => candidate.id === gate.wallId)!;
@@ -973,12 +1026,13 @@ export class OutbreakSimulation {
       } else if (i < wallGuardCount + groundGuardCount) {
         if (isLab) {
           const lp = labPosts[i];
-          const pos = { x: lp.x, z: lp.z };
-          resolveWorldCollisions(pos, 0.68, this.city, this.defenseWalls, this.blastGates, 0, this.interiorDoors);
-          officer.x = pos.x;
-          officer.z = pos.z;
+          officer.x = lp.x;
+          officer.z = lp.z;
+          officer.climbY = lp.y;
+          officer.onTerminalFloor = lp.y > 0;
+          this.constrainLabMove(officer, lp.x, lp.z);
           officer.rotationY = Math.PI;
-          this.groundPosts.set(officer.id, { wall: null, ...pos });
+          this.groundPosts.set(officer.id, { wall: null, x: officer.x, z: officer.z });
           officer.policeState = 'HOLDING_POSITION';
         } else {
           const gate = this.blastGates[i % this.blastGates.length];
@@ -996,24 +1050,64 @@ export class OutbreakSimulation {
       this.pushAgent(officer);
     }
 
-    // 2. Field Paramedics at St. Jude Medical Center
+    // 2. Field Paramedics at St. Jude Medical Center (or BSL-4 B3 Medical Wing)
     for (let i = 0; i < medicCount; i++) {
-      const hospNode = this.city.findNearestNode(
-        this.city.hospitalPos.x + this.rng.range(-5, 5),
-        this.city.hospitalPos.z + this.rng.range(-5, 5)
-      );
+      const hospNode = isLab
+        ? { x: 18.0, z: 10.5 }
+        : this.city.findNearestNode(
+            this.city.hospitalPos.x + this.rng.range(-5, 5),
+            this.city.hospitalPos.z + this.rng.range(-5, 5)
+          );
       const medic = this.createAgent(
         'medic',
         hospNode.x + this.rng.range(-1, 1),
         hospNode.z + this.rng.range(-1, 1),
         false
       );
+      if (isLab) {
+        medic.climbY = LAB_FLOOR_YS.B3;
+        medic.onTerminalFloor = true;
+        this.constrainLabMove(medic, hospNode.x, hospNode.z);
+      }
       this.assignRandomPatrolDestination(medic);
       this.pushAgent(medic);
     }
 
-    // 3. Autonomous Civilians
+    // 3. Autonomous Civilians (or Dormitory / Cafeteria / Medical / Lab Personnel on BSL-4)
+    const labCivSpots: Array<{ x: number; y: number; z: number; district: string }> = [
+      { x: -23.5, y: 7.2, z: 6.5, district: 'B2 • Staff Dormitory Quarters' },
+      { x: -23.5, y: 7.2, z: 13.5, district: 'B2 • Staff Dormitory Quarters' },
+      { x: -20.5, y: 7.2, z: -2.0, district: 'B2 • Staff Cafeteria & Utility' },
+      { x: -16.5, y: 7.2, z: 8.5, district: 'B2 • Staff Dormitories' },
+      { x: 19.0, y: 4.5, z: 10.0, district: 'B3 • Medical & Cryo Research Wing' },
+      { x: 7.0, y: 4.5, z: 15.2, district: 'B3 • Glass Autopsy & Virology Suite' },
+      { x: 12.0, y: 4.5, z: 20.5, district: 'B3 • Cryo Containment Corridor' },
+      { x: -5.0, y: 10.2, z: -20.0, district: 'B1 • Security HQ & Command Ops' },
+      { x: 4.0, y: 0.0, z: -4.0, district: 'B4 • BSL-4 Bio-Containment Core' },
+      { x: 3.0, y: 0.0, z: 4.0, district: 'B4 • BSL-4 Bio-Containment Core' }
+    ];
     for (let i = 0; i < civCount; i++) {
+      if (isLab) {
+        const spot = labCivSpots[i % labCivSpots.length];
+        const civ = this.createAgent(
+          'civilian',
+          spot.x + this.rng.range(-1.2, 1.2),
+          spot.z + this.rng.range(-1.2, 1.2),
+          false
+        );
+        civ.climbY = spot.y;
+        civ.onTerminalFloor = spot.y > 0;
+        this.constrainLabMove(civ, spot.x, spot.z);
+        if (this.rng.chance(0.22)) {
+          civ.civState = 'SOCIALIZING';
+          civ.stateTimer = this.rng.range(3, 9);
+          civ.destinationLabel = `Working in ${spot.district}`;
+        } else {
+          this.assignRandomCivilianDestination(civ);
+        }
+        this.pushAgent(civ);
+        continue;
+      }
       // A few civilians start inside the protected intake.
       const nearStation = isCitadel && i < 3;
       const node = nearStation
@@ -1046,31 +1140,51 @@ export class OutbreakSimulation {
     } else if (isWwzBusan) {
       this.hordeWave = 1;
       this.nextWaveTimer = 40;
-      const pool = sector1Nodes.length > 0 ? sector1Nodes : northNodes.length > 0 ? northNodes : this.city.navNodes;
-      for (let i = 0; i < initialInfCount; i++) {
-        const node = this.rng.pick(pool);
-        const variant: ZombieVariant = i === 0 ? 'brute' : i <= 4 ? 'runner' : 'standard';
-        const zmb = this.createAgent(
-          'infected',
-          node.x + this.rng.range(-2.5, 2.5),
-          node.z + this.rng.range(-2.5, 2.5),
-          false,
-          variant
-        );
-        if (i === 0) {
-          zmb.name = `Patient Zero (${zmb.name})`;
-          this.patientZeroId = zmb.id;
-          this.bruteSeen = true;
+      if (isLab) {
+        for (let i = 0; i < initialInfCount; i++) {
+          const variant: ZombieVariant =
+            i === 0 ? 'brute' : i === 1 ? 'stalker' : i === 2 ? 'armored' : i <= 5 ? 'runner' : 'standard';
+          const sx = this.rng.range(-5.5, 5.5);
+          const sz = this.rng.range(-5.5, 5.5);
+          const zmb = this.createAgent('infected', sx, sz, false, variant);
+          zmb.climbY = 0;
+          this.constrainLabMove(zmb, sx, sz);
+          if (i === 0) {
+            zmb.name = `Patient Zero (${zmb.name})`;
+            this.patientZeroId = zmb.id;
+            this.bruteSeen = true;
+          }
+          this.pushAgent(zmb);
         }
-        this.pushAgent(zmb);
+        this.addEventLog('infection', 'BIO-ALARM: BSL-4 B4 Containment Core Outbreak! Evacuate up the spiral!', 0, 0);
+        this.triggerAlert('BIO-ALARM: B4 Containment Breach! Seal stairs & evacuate!', 'danger');
+      } else {
+        const pool = sector1Nodes.length > 0 ? sector1Nodes : northNodes.length > 0 ? northNodes : this.city.navNodes;
+        for (let i = 0; i < initialInfCount; i++) {
+          const node = this.rng.pick(pool);
+          const variant: ZombieVariant = i === 0 ? 'brute' : i <= 4 ? 'runner' : 'standard';
+          const zmb = this.createAgent(
+            'infected',
+            node.x + this.rng.range(-2.5, 2.5),
+            node.z + this.rng.range(-2.5, 2.5),
+            false,
+            variant
+          );
+          if (i === 0) {
+            zmb.name = `Patient Zero (${zmb.name})`;
+            this.patientZeroId = zmb.id;
+            this.bruteSeen = true;
+          }
+          this.pushAgent(zmb);
+        }
+        this.addEventLog(
+          'infection',
+          `WWZ × BUSAN SURGE: 18 Hyper-Rabid Infected erupting in Sector 1! Close Blast Gates when crowds pass!`,
+          0,
+          isCitadel ? line1Z - 35 : -75
+        );
+        this.triggerAlert('WWZ × BUSAN SURGE: Sector 1 Outbreak! Protect Defense Line 1!', 'danger');
       }
-      this.addEventLog(
-        'infection',
-        `WWZ × BUSAN SURGE: 18 Hyper-Rabid Infected erupting in Sector 1! Close Blast Gates when crowds pass!`,
-        0,
-        isCitadel ? line1Z - 35 : -75
-      );
-      this.triggerAlert('WWZ × BUSAN SURGE: Sector 1 Outbreak! Protect Defense Line 1!', 'danger');
     } else {
       let candidateNodes = this.city.navNodes.filter(
         (n) =>
@@ -1200,28 +1314,42 @@ export class OutbreakSimulation {
     this.nextWaveTimer = this.hordeWave < SIEGE_WAVE_SIZES.length ? SIEGE_WAVE_INTERVAL : 0;
 
     if (this.isLabFacility) {
-      const nextLine = ([1, 2, 3] as const).find((l) => !this.labAirlockBreachNotified.has(l));
-      const spawnXs = nextLine === 1 ? [-20, 0, 20] : nextLine === 2 ? [-20, 0, 20] : nextLine === 3 ? [-20.5, 0, 20.5] : [-12, 0, 12];
-      const spawnZ = nextLine === 1 ? -148 : nextLine === 2 ? -104 : nextLine === 3 ? 42 : 126;
+      const origin =
+        this.labFloorFront === 'B4'
+          ? { x: 0, y: LAB_FLOOR_YS.B4, z: 0, label: 'B3 Medical Wing' }
+          : this.labFloorFront === 'B3'
+          ? { x: 18, y: LAB_FLOOR_YS.B3, z: 10, label: 'B2 Dormitory Skybridge' }
+          : this.labFloorFront === 'B2'
+          ? { x: -20, y: LAB_FLOOR_YS.B2, z: 2, label: 'B1 Security HQ' }
+          : { x: -6, y: LAB_FLOOR_YS.B1, z: -21, label: 'G0 Cavern Extraction' };
       for (let i = 0; i < total; i++) {
-        const x = spawnXs[i % spawnXs.length] + this.rng.range(-2.8, 2.8);
-        const z = spawnZ + this.rng.range(-3.5, 3.5);
-        const variantSlot = Math.floor(i / spawnXs.length) % 10;
-        const variant: ZombieVariant = variantSlot === 0 ? 'brute' : variantSlot <= 3 ? 'runner' : 'standard';
+        const x = origin.x + this.rng.range(-4.5, 4.5);
+        const z = origin.z + this.rng.range(-4.5, 4.5);
+        const variantSlot = i % 10;
+        const variant: ZombieVariant =
+          variantSlot === 0
+            ? 'brute'
+            : variantSlot === 2
+            ? 'stalker'
+            : variantSlot === 4
+            ? 'armored'
+            : variantSlot <= 5
+            ? 'runner'
+            : 'standard';
         const infected = this.createAgent('infected', x, z, false, variant);
-        infected.rotationY = 0;
-        resolveWorldCollisions(infected, 0.55, this.city, this.defenseWalls, this.blastGates, 0, this.interiorDoors);
+        infected.climbY = origin.y;
+        infected.onTerminalFloor = origin.y > 0;
+        this.constrainLabMove(infected, origin.x, origin.z);
         if (this.hordeWave === 1 && i === 0) {
           this.patientZeroId = infected.id;
           this.bruteSeen = true;
         }
         this.pushAgent(infected);
       }
-      const labOrder = nextLine === 1 ? 'Airlock Alpha' : nextLine === 2 ? 'Airlock Beta' : nextLine === 3 ? 'Airlock Gamma' : 'Extraction Garage';
-      const message = `SIEGE WAVE ${this.hordeWave}/${SIEGE_WAVE_SIZES.length}: ${total} infected advancing on ${labOrder}!`;
+      const message = `SIEGE WAVE ${this.hordeWave}/${SIEGE_WAVE_SIZES.length}: ${total} infected advancing on ${origin.label}!`;
       this.triggerAlert(message, 'danger');
-      this.addEventLog('infection', message, 0, spawnZ);
-      this.onSound?.('siren', 0, spawnZ);
+      this.addEventLog('infection', message, origin.x, origin.z);
+      this.onSound?.('siren', origin.x, origin.z);
       return;
     }
 
@@ -1270,6 +1398,8 @@ export class OutbreakSimulation {
     let name = generateAgentName(this.rng, role, isSwat, this.isLabFacility);
     if (role === 'infected') {
       if (zombieVariant === 'tyrant') name = 'Subject-00 "TYRANT"';
+      else if (zombieVariant === 'stalker') name = `Stalker (${name})`;
+      else if (zombieVariant === 'armored') name = `Armored Sec. (${name})`;
       else if (zombieVariant === 'brute') name = `Alpha Brute (${name})`;
       else if (zombieVariant === 'runner') name = `Runner (${name})`;
     }
@@ -1285,8 +1415,14 @@ export class OutbreakSimulation {
       speed = 4.65;
     } else if (role === 'infected') {
       if (zombieVariant === 'tyrant') {
-        maxHp = 1600;
+        maxHp = 2200;
         speed = 3.35;
+      } else if (zombieVariant === 'armored') {
+        maxHp = 240;
+        speed = 3.45;
+      } else if (zombieVariant === 'stalker') {
+        maxHp = 95;
+        speed = 5.4;
       } else if (zombieVariant === 'brute') {
         maxHp = 320;
         speed = 3.55;
@@ -1338,13 +1474,21 @@ export class OutbreakSimulation {
           : role === 'infected'
           ? zombieVariant === 'tyrant'
             ? 46
+            : zombieVariant === 'stalker'
+            ? 30
             : 24
           : 16,
       bossPhase: zombieVariant === 'tyrant' ? 1 : undefined,
       bossStaggerDamage: zombieVariant === 'tyrant' ? 0 : undefined,
       bossKneelTimer: zombieVariant === 'tyrant' ? 0 : undefined,
+      bossDownedTimer: zombieVariant === 'tyrant' ? 0 : undefined,
+      bossDownCount: zombieVariant === 'tyrant' ? 0 : undefined,
+      bossRoarCooldown: zombieVariant === 'tyrant' ? 0 : undefined,
       bossChargeCooldown: zombieVariant === 'tyrant' ? 5.0 : undefined,
       bossChargeTimer: zombieVariant === 'tyrant' ? 0 : undefined,
+      pounceTimer: zombieVariant === 'stalker' ? 0 : undefined,
+      pounceWindup: zombieVariant === 'stalker' ? 0 : undefined,
+      climbingShaftId: null,
 
       civState: 'WALKING',
       zombieState: 'WANDERING',
@@ -1810,17 +1954,34 @@ export class OutbreakSimulation {
       if (this.nextWaveTimer <= 5.0 && this.nextWaveTimer > 0 && this.warnedWaveNumber < upcomingWave) {
         this.warnedWaveNumber = upcomingWave;
         const front = siege ? this.defenseWalls.find((wall) => !wall.breachedNotified) : undefined;
-        const nextLine = siege && this.isLabFacility ? ([1, 2, 3] as const).find((l) => !this.labAirlockBreachNotified.has(l)) : undefined;
         const nextSize = siege ? this.getSiegeWaveSize(this.hordeWave) : 35;
         const brutes = siege ? Math.max(1, Math.ceil(nextSize / 10)) : 3;
-        const labTargetEn = nextLine === 1 ? 'Airlock Alpha' : nextLine === 2 ? 'Airlock Beta' : nextLine === 3 ? 'Airlock Gamma' : 'Extraction Garage';
-        const labTargetZh = nextLine === 1 ? 'Alpha 气密隔离闸' : nextLine === 2 ? 'Beta 气密隔离闸' : nextLine === 3 ? 'Gamma 气密隔离闸' : '撤离车库';
+        const labTargetEn =
+          this.labFloorFront === 'B4'
+            ? 'B4 Containment Pit'
+            : this.labFloorFront === 'B3'
+            ? 'B3 Medical & Cryo Wing'
+            : this.labFloorFront === 'B2'
+            ? 'B2 Skybridge & Dorms'
+            : this.labFloorFront === 'B1'
+            ? 'B1 Security HQ'
+            : 'G0 Cavern (APC-01)';
+        const labTargetZh =
+          this.labFloorFront === 'B4'
+            ? 'B4 核心收容井'
+            : this.labFloorFront === 'B3'
+            ? 'B3 医疗冷库区'
+            : this.labFloorFront === 'B2'
+            ? 'B2 悬空天桥与宿舍区'
+            : this.labFloorFront === 'B1'
+            ? 'B1 安保指挥中枢'
+            : 'G0 山体撤离区';
         const finalTargetEn = this.isLabFacility ? labTargetEn : 'KTX Terminal';
         const finalTargetZh = this.isLabFacility ? labTargetZh : 'KTX 车站';
         const targetEn = siege ? (front ? `Line ${front.layerIndex}` : finalTargetEn) : 'North Perimeter';
         const targetZh = siege ? (front ? `第 ${front.layerIndex} 道防线` : finalTargetZh) : '北部防线';
         const tx = 0;
-        const tz = siege ? (front ? front.z : this.isLabFacility ? (nextLine ? LAB_AIRLOCK_ZS[nextLine - 1] : this.extractionApc.z) : this.city.stationPos.z) : -this.city.cityHalfZ + 12;
+        const tz = siege ? (front ? front.z : this.isLabFacility ? 0 : this.city.stationPos.z) : -this.city.cityHalfZ + 12;
         this.triggerCrisisBanner(
           `WAVE ${upcomingWave}/${maxWaves} INCOMING · 5s`,
           `第 ${upcomingWave}/${maxWaves} 波尸潮逼近 · 5 秒`,
@@ -2004,7 +2165,8 @@ export class OutbreakSimulation {
   }
 
   public getLabAirlockLineStatus(line: 1 | 2 | 3): 'SEALED' | 'OPEN' | 'BREACHED' {
-    const doors = this.interiorDoors.filter((d) => d.isAirlock && d.airlockLine === line);
+    const ids = line === 1 ? [1, 2] : line === 2 ? [8] : [9, 10, 11, 12];
+    const doors = this.interiorDoors.filter((d) => ids.includes(d.id));
     if (this.labAirlockBreachNotified.has(line) || doors.some((d) => d.isBroken)) {
       return 'BREACHED';
     }
@@ -2014,37 +2176,154 @@ export class OutbreakSimulation {
     return 'OPEN';
   }
 
+  public toggleLabDoorById(doorId: number): boolean {
+    const door = this.interiorDoors.find((d) => d.id === doorId);
+    if (!door || door.isBroken) return false;
+    if (door.doorKind === 'timed') {
+      return this.triggerLabTimedGate();
+    }
+    if (door.welded) return false;
+    door.isLocked = !door.isLocked;
+    door.openFraction = door.isLocked ? 0 : 1;
+    door.manualLockUntil = this.simTime + 12;
+    this.onSound?.('gate_slam', door.x, door.z);
+    if (door.isLocked) {
+      for (const a of this.agents) {
+        if (!a.isAlive || Math.abs(a.climbY - (door.floorY ?? 0)) > 2.2) continue;
+        if (Math.hypot(a.x - door.x, a.z - door.z) < 2.2) {
+          this.constrainLabMove(a, a.x, a.z);
+        }
+      }
+    }
+    return true;
+  }
+
+  public triggerLabTimedGate(): boolean {
+    const gate = this.interiorDoors.find((d) => d.doorKind === 'timed');
+    const dev = this.labDevices.find((d) => d.kind === 'ops_gate_console');
+    if (!gate || gate.isBroken) return false;
+    if (!gate.isLocked || (gate.openTimer ?? 0) > 0) return false;
+    gate.openTimer = gate.maxOpenTimer ?? LAB_TIMED_GATE_SECONDS;
+    this.firstPerson.timedGateTimer = Math.ceil(gate.openTimer);
+    if (dev) {
+      dev.state = 'active';
+      dev.timer = gate.openTimer;
+    }
+    this.onSound?.('siren', gate.x, gate.z);
+    this.triggerAlert(`🚨 B1 EXTRACTION GATE UNSEALING (${Math.ceil(gate.openTimer)}s): Hold Ops Doors!`, 'danger');
+    this.triggerCrisisBanner(
+      'B1 OPS GATE UNSEALING — HOLD 18s!',
+      'B1 安保撤离闸启动倒计时 · 死守三门 18 秒！',
+      'Weld main doors & cover East Shaft • Withdraw to G0 on zero!',
+      '长按 E 电焊封门 · 提防东侧垂直竖井偷袭 · 开闸立刻撤向 G0！',
+      'danger',
+      5.5,
+      gate.x,
+      gate.z
+    );
+    this.addEventLog('police', 'B1 Ops Timed Extraction Gate countdown (18s) initiated.', gate.x, gate.z);
+    return true;
+  }
+
+  public orderLabSquadFallback(targetFloor?: LabFloorId): boolean {
+    if (!this.isLabFacility) return false;
+    const order: LabFloorId[] = ['B4', 'B3', 'B2', 'B1', 'G0'];
+    const curIdx = order.indexOf(this.labFloorFront);
+    const nextFloor =
+      targetFloor ?? (curIdx >= 0 && curIdx < order.length - 1 ? order[curIdx + 1] : 'G0');
+    if (nextFloor === this.labFloorFront) return false;
+    this.labFloorFront = nextFloor;
+
+    const postsByFloor: Record<LabFloorId, Array<{ x: number; y: number; z: number }>> = {
+      B4: [{ x: 16.0, y: 4.5, z: 5.5 }],
+      B3: [
+        { x: 18.0, y: 4.5, z: 20.5 },
+        { x: 8.5, y: 4.5, z: 20.5 },
+        { x: 15.0, y: 4.5, z: 12.5 }
+      ],
+      B2: [
+        { x: 0.0, y: 7.2, z: 2.5 },
+        { x: -8.0, y: 7.2, z: 0.0 },
+        { x: -16.5, y: 7.2, z: -1.5 },
+        { x: -20.5, y: 7.2, z: -7.5 }
+      ],
+      B1: [
+        { x: -14.5, y: 10.2, z: -21.5 },
+        { x: -10.5, y: 10.2, z: -17.5 },
+        { x: -2.0, y: 10.2, z: -16.0 },
+        { x: 4.8, y: 10.2, z: -16.2 }
+      ],
+      G0: [
+        { x: 20.0, y: 13.5, z: -23.0 },
+        { x: 20.0, y: 13.5, z: -19.0 },
+        { x: 26.5, y: 13.5, z: -16.0 },
+        { x: 30.0, y: 13.5, z: -25.0 }
+      ]
+    };
+
+    const pool = postsByFloor[nextFloor];
+    const floorMinY = LAB_FLOOR_YS[nextFloor];
+    let slot = 0;
+    for (let i = 0; i < this.agents.length; i++) {
+      const p = this.agents[i];
+      if (!p.isAlive || p.isEvacuated || p.role !== 'police' || p.isPlayerControlled || p.isHunter) continue;
+      if (p.climbY >= floorMinY - 0.5 && nextFloor !== 'G0') continue;
+      const target = pool[slot % pool.length];
+      slot++;
+      this.groundPosts.delete(p.id);
+      this.fallbacks.set(p.id, {
+        post: { wall: null, x: target.x, z: target.z },
+        gate: null
+      });
+      p.targetAgentId = null;
+      p.policeState = 'RETREATING';
+      p.destinationLabel = `Withdrawing to ${nextFloor}`;
+      const path3d = findLabPath3D(p.x, p.climbY, p.z, target.x, target.y, target.z, false, this.interiorDoors, true);
+      if (path3d.length > 0) {
+        this.labPaths3D.set(p, path3d);
+        p.path = path3d.map((pt) => ({ x: pt.x, z: pt.z }));
+        p.pathIndex = 0;
+      }
+    }
+    this.commanderOrder = `Falling back to ${nextFloor}`;
+    this.triggerAlert(`📢 SECURITY FALLBACK: Holding ${nextFloor} Choke Points!`, 'warn');
+    this.onSound?.('radio', 0, 0);
+    return true;
+  }
+
   private updateLabAirlockOrders(): void {
     if (!this.isLabFacility || this.simTime < this.nextAirlockOrderCheck) return;
     this.nextAirlockOrderCheck = this.simTime + 0.65;
     for (let di = 0; di < this.interiorDoors.length; di++) {
       const door = this.interiorDoors[di];
-      if (!door.isAirlock || door.isBroken) continue;
+      if (door.isBroken || door.welded || door.doorKind !== 'pressure') continue;
       if ((door.manualLockUntil ?? 0) > this.simTime) continue;
 
-      const near = this.spatial.queryRadius(door.x, door.z, 26, this.neighborBuffer);
+      const dy = door.floorY ?? 0;
+      const near = this.spatial.queryRadius(door.x, door.z, 18, this.neighborBuffer);
       let infectedNear = 0;
       let waitingCivs = 0;
       let friendlyInDoor = false;
-      let guardSouth = false;
+      let defenderPresent = false;
       for (let i = 0; i < near.length; i++) {
         const a = near[i];
         if (!a.isAlive || a.isEvacuated || a.isTrainPassenger) continue;
+        if (Math.abs(a.climbY - dy) > 2.2) continue;
         const d = Math.hypot(a.x - door.x, a.z - door.z);
         if (a.role === 'infected') {
-          if (d <= 12 && a.z <= door.z + 2.5) infectedNear++;
+          if (d <= 9.5) infectedNear++;
         } else {
           if (d < 1.8) friendlyInDoor = true;
-          if (a.role === 'police' && a.z >= door.z - 1.5) guardSouth = true;
-          if (a.role === 'civilian' && d <= 16 && a.z <= door.z + 1.0 &&
-              (a.civState === 'EVACUATING' || a.civState === 'FLEEING')) {
+          if (a.role === 'police' && d <= 14) defenderPresent = true;
+          if (a.role === 'civilian' && d <= 12 && (a.civState === 'EVACUATING' || a.civState === 'FLEEING')) {
             waitingCivs++;
           }
         }
       }
 
-      if (!door.isLocked && infectedNear >= 1 && !friendlyInDoor && guardSouth) {
+      if (!door.isLocked && infectedNear >= 1 && !friendlyInDoor && defenderPresent) {
         door.isLocked = true;
+        door.openFraction = 0;
         this.guardSealedGates.set(door.id, this.simTime);
         this.onSound?.('gate_slam', door.x, door.z);
         this.transmitRadio({ kind: 'gateClosing', place: door.label });
@@ -2052,10 +2331,11 @@ export class OutbreakSimulation {
         door.isLocked &&
         infectedNear === 0 &&
         waitingCivs > 0 &&
-        guardSouth &&
-        this.simTime - (this.guardSealedGates.get(door.id) ?? 0) >= 5.0
+        defenderPresent &&
+        this.simTime - (this.guardSealedGates.get(door.id) ?? 0) >= 4.0
       ) {
         door.isLocked = false;
+        door.openFraction = 1;
         this.guardSealedGates.delete(door.id);
         this.onSound?.('radio', door.x, door.z);
         this.transmitRadio({ kind: 'gateOpening', place: door.label });
@@ -2068,7 +2348,7 @@ export class OutbreakSimulation {
   }
 
   private updateBsl4LabEvents(dt: number): void {
-    // 1. Staged Zone 1 Containment Pod Breaches
+    // 1. Staged B4 Containment Pod Breaches
     for (let i = 0; i < this.labPods.length; i++) {
       const pod = this.labPods[i];
       if (pod.breached || this.simTime < pod.breachAt) continue;
@@ -2086,10 +2366,21 @@ export class OutbreakSimulation {
       this.onSound?.('window_shatter', pod.x, pod.z);
       const count = pod.id === 1 ? 3 : 2;
       for (let j = 0; j < count; j++) {
-        const variant: ZombieVariant = pod.id === 1 && j === 0 ? 'tyrant' : j === 0 ? 'runner' : 'standard';
-        const sx = pod.x + (pod.x < 0 ? 2.1 : -2.1) + (j - 0.5) * 0.8;
-        const sz = pod.z + (j % 2 === 0 ? 1.8 : -1.5);
+        const variant: ZombieVariant =
+          pod.id === 1 && j === 0
+            ? 'tyrant'
+            : (pod.id === 2 || pod.id === 4) && j === 0
+            ? 'stalker'
+            : pod.id === 6 && j === 0
+            ? 'armored'
+            : j === 0
+            ? 'runner'
+            : 'standard';
+        const sx = pod.x + (pod.x < 0 ? 1.8 : -1.8) + (j - 0.5) * 0.7;
+        const sz = pod.z + (j % 2 === 0 ? 1.6 : -1.4);
         const zmb = this.createAgent('infected', sx, sz, false, variant);
+        zmb.climbY = 0;
+        this.constrainLabMove(zmb, sx, sz);
         if (pod.id === 1 && j === 0) {
           this.tyrantAgentId = zmb.id;
           this.patientZeroId = this.patientZeroId ?? zmb.id;
@@ -2099,40 +2390,70 @@ export class OutbreakSimulation {
           this.triggerCrisisBanner(
             'SUBJECT-00 "TYRANT" BREACHED',
             '零号实验体“暴君”突破收容！',
-            'Aim for exposed crimson chest bio-heart & stagger weakpoint!',
-            '射击胸口暴露心脏弱点，打出跪地硬直后突围！',
+            'Relentless bio-weapon — down it temporarily & seal upper blast doors!',
+            '不死究极生物 · 射击胸口心脏将其暂时击倒并趁机封门撤离！',
             'danger',
             6.0,
             sx,
             sz
           );
         }
-        resolveWorldCollisions(zmb, 0.55, this.city, this.defenseWalls, this.blastGates, 0, this.interiorDoors);
         this.pushAgent(zmb);
       }
       if (!this.labPodBreachBannerSent) {
         this.labPodBreachBannerSent = true;
-        this.triggerAlert('⚠ SECTOR 0 CONTAINMENT BREACH: Specimen Pods shattering!', 'danger');
+        this.triggerAlert('⚠ B4 CONTAINMENT BREACH: Pods shattering — climb spiral to G0!', 'danger');
         this.triggerCrisisBanner(
-          'CONTAINMENT BREACH — SECTOR 0',
-          '零号收容核心突破！',
-          'Bio-pods shattering • Evacuate through Airlocks α → β → γ to APC-01',
-          '培养舱接连炸裂 · 穿过三道气密隔离闸前往地下车库',
+          'B4 CONTAINMENT BREACH',
+          'B4 零号收容井失守！',
+          'Climb East stairs → B3 Medical → B2 Skybridge/Dorms → B1 Ops → G0 APC-01',
+          '沿东楼梯经 B3 医疗 → B2 跨井天桥/宿舍 → B1 主控台 → G0 装甲车撤离',
           'danger',
           5.2,
           0,
-          -154
+          0
         );
-        this.onSound?.('siren', 0, -154);
+        this.onSound?.('siren', 0, 0);
+      }
+    }
+
+    // 2. B1 Ops 18s Timed Extraction Gate Countdown & Door Weld Decay
+    this.firstPerson.timedGateTimer = 0;
+    for (let di = 0; di < this.interiorDoors.length; di++) {
+      const door = this.interiorDoors[di];
+      if (door.doorKind === 'timed' && (door.openTimer ?? 0) > 0 && door.isLocked && !door.isBroken) {
+        door.openTimer = Math.max(0, door.openTimer! - dt);
+        const total = Math.max(1, door.maxOpenTimer ?? LAB_TIMED_GATE_SECONDS);
+        door.openFraction = Math.min(1, 1 - door.openTimer / total);
+        this.firstPerson.timedGateTimer = Math.ceil(door.openTimer);
+        if (door.openTimer <= 0) {
+          door.isLocked = false;
+          door.openFraction = 1;
+          const dev = this.labDevices.find((d) => d.kind === 'ops_gate_console');
+          if (dev) dev.state = 'completed';
+          this.onSound?.('gate_slam', door.x, door.z);
+          this.triggerAlert('✅ G0 EXTRACTION TUNNEL UNSEALED — FALL BACK TO APC-01!', 'info');
+          this.triggerCrisisBanner(
+            'G0 EXTRACTION TUNNEL OPEN',
+            'G0 撤离隧道防爆闸已开启！',
+            'Withdraw up ramp into G0 Cavern, seal Gate 12 & start APC-01!',
+            '立即沿斜坡退入 G0 岩洞，反手封死 12 号门并启动 APC-01！',
+            'info',
+            5.5,
+            door.x,
+            door.z
+          );
+          this.orderLabSquadFallback('G0');
+        }
       }
     }
 
     this.updateLabAirlockOrders();
 
-    // 2. Periodic blackout flicker in Zone 7 Generator & Hazmat Bay (until backup generator restored)
+    // 3. Periodic blackout flicker in B2 Dormitories / B1 Catwalk (until B2 backup generator restored)
     if (!this.labPowerRestored && this.firstPerson.active && this.firstPerson.playerId !== null) {
       const p = this.getAgentById(this.firstPerson.playerId);
-      if (p && p.z >= 70 && p.z < 108) {
+      if (p && p.climbY >= 6.8 && p.climbY <= 11.5) {
         this.labFlickerCooldown -= dt;
         if (this.labFlickerCooldown <= 0) {
           this.labFlickerCooldown = 16;
@@ -2142,19 +2463,19 @@ export class OutbreakSimulation {
       }
     }
 
-    // 3. Interactive Lab Devices (Cryo Purge Valve, Auto-Turret Terminal, Backup Generator)
+    // 4. Interactive Lab Devices (Cryo Valve, Backup Generator, 250-rd Sentry Console, 18s Ops Gate)
     for (let di = 0; di < this.labDevices.length; di++) {
       const dev = this.labDevices[di];
       if (dev.state === 'active') {
         dev.timer = Math.max(0, dev.timer - dt);
         if (dev.kind === 'cryo_valve') {
           if (Math.floor((dev.timer + dt) * 2.5) !== Math.floor(dev.timer * 2.5)) {
-            for (const mx of [-24, 0, 24]) {
+            for (const mx of [5, 13, 21]) {
               this.pushEffect({
                 type: 'cryo_mist',
                 x: mx,
-                y: 1.1,
-                z: this.rng.range(-92, -52),
+                y: LAB_FLOOR_YS.B3 + 1.0,
+                z: this.rng.range(16, 22),
                 age: 0,
                 duration: 0.9
               });
@@ -2163,7 +2484,7 @@ export class OutbreakSimulation {
           for (let ai = 0; ai < this.agents.length; ai++) {
             const z = this.agents[ai];
             if (!z.isAlive || z.role !== 'infected') continue;
-            if (z.z >= dev.zoneZMin && z.z <= dev.zoneZMax && z.climbY < 1.5) {
+            if (Math.abs(z.climbY - LAB_FLOOR_YS.B3) < 2.2 && z.z >= dev.zoneZMin && z.z <= dev.zoneZMax) {
               z.slowedTimer = Math.max(z.slowedTimer ?? 0, 1.25);
               z.hitSlowTimer = Math.max(z.hitSlowTimer ?? 0, 0.35);
               if (dt > 0) {
@@ -2175,42 +2496,56 @@ export class OutbreakSimulation {
             }
           }
         } else if (dev.kind === 'turret_console') {
+          const ammoLeft = dev.ammoRemaining ?? 0;
+          if (ammoLeft <= 0) {
+            dev.state = 'completed';
+            dev.timer = 0;
+            this.triggerAlert('⚠ B1 SENTRY TURRETS OUT OF AMMO (0/250)!', 'warn');
+            continue;
+          }
           for (let ti = 0; ti < LAB_TURRET_POSITIONS.length; ti++) {
+            if ((dev.ammoRemaining ?? 0) <= 0) break;
             this.turretFireCooldowns[ti] = Math.max(0, this.turretFireCooldowns[ti] - dt);
             if (this.turretFireCooldowns[ti] > 0) continue;
             const tp = LAB_TURRET_POSITIONS[ti];
             let best: AgentData | null = null;
-            let bestDist = 28;
-            const near = this.spatial.queryRadius(tp.x, tp.z, 28, this.neighborBuffer);
+            let bestDist = 26;
+            const near = this.spatial.queryRadius(tp.x, tp.z, 26, this.neighborBuffer);
             for (let k = 0; k < near.length; k++) {
               const cand = near[k];
               if (!cand.isAlive || cand.role !== 'infected') continue;
-              const d = Math.hypot(cand.x - tp.x, cand.z - tp.z);
-              if (d < bestDist && hasLineOfSight(tp.x, tp.z, cand.x, cand.z, this.city, this.defenseWalls, this.blastGates, this.interiorDoors)) {
+              const d = Math.hypot(cand.x - tp.x, cand.z - tp.z, cand.climbY - tp.y);
+              if (d < bestDist && this.guardHasShot({ x: tp.x, z: tp.z }, tp.y, cand)) {
                 bestDist = d;
                 best = cand;
               }
             }
             if (best) {
-              this.turretFireCooldowns[ti] = 0.24;
+              this.turretFireCooldowns[ti] = 0.22;
+              dev.ammoRemaining = Math.max(0, (dev.ammoRemaining ?? 1) - 1);
               this.pushEffect({
                 type: 'player_shot',
                 x: tp.x,
-                y: 3.1,
+                y: tp.y + 1.65,
                 z: tp.z,
                 targetX: best.x,
                 targetY: best.climbY + (best.zombieVariant === 'tyrant' ? 1.8 : 1.25),
                 targetZ: best.z,
                 impact: 'infected',
                 age: 0,
-                duration: 0.22
+                duration: 0.2
               });
               this.onSound?.('swat_shot', tp.x, tp.z);
               this.damageInfected(null, best, 38, { originX: tp.x, originZ: tp.z, impulse: 1.8 });
+              if (dev.ammoRemaining === 0) {
+                dev.state = 'completed';
+                dev.timer = 0;
+                this.triggerAlert('⚠ B1 SENTRY TURRETS OUT OF AMMO (0/250)!', 'warn');
+              }
             }
           }
         }
-        if (dev.timer <= 0) {
+        if (dev.state === 'active' && dev.timer <= 0 && dev.kind !== 'ops_gate_console') {
           dev.state = 'cooldown';
           dev.cooldown = dev.cooldownDuration;
         }
@@ -2222,7 +2557,7 @@ export class OutbreakSimulation {
       }
     }
 
-    // 4. APC-01 Extraction State Machine (STANDBY -> WARMING_UP 40s -> BOARDING -> DEPARTING -> ESCAPED)
+    // 5. APC-01 Extraction State Machine (G0 +13.5m: STANDBY -> WARMING_UP -> BOARDING -> DEPARTING -> ESCAPED)
     if (this.extractionApc.active) {
       this.updateExtractionApc(dt);
     }
@@ -2235,43 +2570,47 @@ export class OutbreakSimulation {
       dev.state = 'active';
       dev.timer = dev.maxDuration;
       this.onSound?.('lab_cryo', dev.x, dev.z);
-      this.triggerAlert('❄️ CRYO PURGE ACTIVE: Zone 3/4 corridors chilled — Infected slowed!', 'info');
-      this.addEventLog('police', 'Cryo Purge Valve released in Zone 3 corridors.', dev.x, dev.z);
+      this.triggerAlert('❄️ CRYO PURGE ACTIVE: B3 Cryo Corridor chilled — Infected slowed!', 'info');
+      this.addEventLog('police', 'B3 Cryo Purge Valve released.', dev.x, dev.z);
       return true;
     }
     if (dev.kind === 'turret_console') {
+      if ((dev.ammoRemaining ?? 0) <= 0) return false;
       dev.state = 'active';
       dev.timer = dev.maxDuration;
       this.turretFireCooldowns = [0, 0];
       this.onSound?.('lab_turret', dev.x, dev.z);
-      this.triggerAlert('🔫 SENTRY TURRETS ONLINE (25s): Automated Overwatch covering Zone 6!', 'info');
-      this.addEventLog('police', 'Zone 6 automated sentry turrets brought online.', dev.x, dev.z);
+      this.triggerAlert(`🔫 B1 SENTRY TURRETS ONLINE (${dev.ammoRemaining} rds remaining)!`, 'info');
+      this.addEventLog('police', 'B1 Security Sentry Turrets brought online.', dev.x, dev.z);
       return true;
+    }
+    if (dev.kind === 'ops_gate_console') {
+      return this.triggerLabTimedGate();
     }
     dev.state = 'completed';
     this.labPowerRestored = true;
     this.gridFlickerTimer = 0;
     this.onSound?.('lab_generator', dev.x, dev.z);
     if (this.extractionApc.active) {
-      this.extractionApc.warmupDuration = 25;
+      this.extractionApc.warmupDuration = LAB_APC_FAST_WARMUP_SECONDS;
       if (this.extractionApc.state === 'STANDBY') {
-        this.extractionApc.timer = 25;
+        this.extractionApc.timer = LAB_APC_FAST_WARMUP_SECONDS;
       } else if (this.extractionApc.state === 'WARMING_UP') {
         this.extractionApc.timer = Math.max(3, this.extractionApc.timer - 15);
       }
     }
-    this.triggerAlert('⚡ BACKUP POWER RESTORED: Zone 7 illuminated • APC-01 Warmup reduced to 25s!', 'info');
+    this.triggerAlert('⚡ BACKUP POWER RESTORED: B2/B1 illuminated • APC-01 Warmup cut to 20s!', 'info');
     this.triggerCrisisBanner(
       'BACKUP POWER RESTORED',
       '备用发电机恢复供电！',
-      'Zone 7 Hazmat Bay lit • APC-01 warmup cut to 25s',
-      '危化区照明恢复 · 装甲车撤离预热缩短至 25 秒',
+      'B2/B1 lighting stabilized • APC-01 warmup cut to 20s',
+      '宿舍及安保层供电恢复 · G0 装甲车撤离预热缩短至 20 秒',
       'info',
       5.0,
       dev.x,
       dev.z
     );
-    this.addEventLog('police', 'Backup Power Generator activated in Zone 7.', dev.x, dev.z);
+    this.addEventLog('police', 'Backup Power Generator activated in B2 Utility.', dev.x, dev.z);
     return true;
   }
 
@@ -2282,26 +2621,28 @@ export class OutbreakSimulation {
     apc.timer = apc.warmupDuration;
     apc.waveTriggeredHalfway = false;
     this.onSound?.('siren', apc.x, apc.z);
-    this.triggerAlert('🚨 APC-01 ENGINE IGNITION: Hold Garage 40s while Escape Tunnel unlocks!', 'danger');
+    this.triggerAlert(`🚨 APC-01 IGNITION: Hold G0 Cavern ${Math.ceil(apc.warmupDuration)}s while Tunnel unseals!`, 'danger');
     this.triggerCrisisBanner(
-      'APC-01 IGNITION — HOLD GARAGE 40s',
-      '装甲车点火预热 · 坚守车库 40 秒！',
-      'Tunnel blast shutter opening • Incoming final containment horde!',
-      '逃生隧道正在开启 · 末波尸潮正在涌入车库！',
+      `APC-01 IGNITION — HOLD G0 BAY ${Math.ceil(apc.warmupDuration)}s`,
+      `装甲车点火预热 · 坚守撤离洞库 ${Math.ceil(apc.warmupDuration)} 秒！`,
+      'Seal Gate 12 & hold against surging horde from B1 Ops!',
+      '封死 12 号洞库闸门 · 阻挡 B1 安保层涌上的尸潮！',
       'danger',
       5.5,
       apc.x,
       apc.z
     );
-    this.addEventLog('police', 'APC-01 IGNITION: 40s warmup initiated in Extraction Garage!', apc.x, apc.z);
+    this.addEventLog('police', `APC-01 IGNITION: ${Math.ceil(apc.warmupDuration)}s warmup in G0 Bay!`, apc.x, apc.z);
 
-    // Spawn initial garage assault pack in Zone 7 Hazmat Bay
+    // Final surge spawning on B1 Ops & East Catwalk converging up to G0
     for (let i = 0; i < 12; i++) {
-      const variant: ZombieVariant = i === 0 ? 'brute' : i <= 5 ? 'runner' : 'standard';
-      const gx = (i % 2 === 0 ? -20 : 20) + this.rng.range(-2.5, 2.5);
-      const gz = this.rng.range(84, 102);
+      const variant: ZombieVariant = i === 0 ? 'brute' : i === 1 ? 'stalker' : i === 2 ? 'armored' : i <= 5 ? 'runner' : 'standard';
+      const gx = this.rng.range(-12, 5);
+      const gz = this.rng.range(-25, -16);
       const zmb = this.createAgent('infected', gx, gz, false, variant);
-      resolveWorldCollisions(zmb, 0.55, this.city, this.defenseWalls, this.blastGates, 0, this.interiorDoors);
+      zmb.climbY = LAB_FLOOR_YS.B1;
+      zmb.onTerminalFloor = true;
+      this.constrainLabMove(zmb, gx, gz);
       this.pushAgent(zmb);
     }
     return true;
@@ -2315,33 +2656,37 @@ export class OutbreakSimulation {
     apc.boardedCount++;
     this.totalEvacuated++;
     player.isEvacuated = false;
-    player.climbY = 1.15;
+    player.climbY = (apc.floorY ?? LAB_APC_Y) + 1.15;
     player.onWallDeck = false;
-    player.x = apc.x;
-    player.z = apc.z - 2.6;
+    player.onTerminalFloor = true;
+    player.x = apc.x - 2.6;
+    player.z = apc.z;
     this.firstPerson.insideExtractionApc = true;
     this.firstPerson.nearExtractionApc = null;
     this.onSound?.('train_horn', apc.x, apc.z);
-    this.triggerAlert('🚐 ALL ABOARD APC-01! Punching through the Escape Tunnel!', 'info');
+    this.triggerAlert('🚐 ALL ABOARD APC-01! Punching East out the Mountain Tunnel!', 'info');
     return true;
   }
 
   private updateExtractionApc(dt: number): void {
     const apc = this.extractionApc;
+    const apcY = apc.floorY ?? LAB_APC_Y;
     if (apc.state === 'WARMING_UP') {
       apc.timer = Math.max(0, apc.timer - dt);
       apc.shutterOpenFraction = Math.min(1, 1 - apc.timer / Math.max(1, apc.warmupDuration));
-      if (!apc.waveTriggeredHalfway && apc.timer <= 20) {
+      if (!apc.waveTriggeredHalfway && apc.timer <= apc.warmupDuration * 0.5) {
         apc.waveTriggeredHalfway = true;
         for (let i = 0; i < 10; i++) {
-          const variant: ZombieVariant = i === 0 ? 'brute' : i <= 4 ? 'runner' : 'standard';
-          const gx = (i % 2 === 0 ? -20 : 20) + this.rng.range(-2.5, 2.5);
-          const gz = this.rng.range(88, 104);
+          const variant: ZombieVariant = i === 0 ? 'brute' : i === 1 ? 'stalker' : i <= 4 ? 'runner' : 'standard';
+          const gx = this.rng.range(-10, 6);
+          const gz = this.rng.range(-24, -16);
           const zmb = this.createAgent('infected', gx, gz, false, variant);
-          resolveWorldCollisions(zmb, 0.55, this.city, this.defenseWalls, this.blastGates, 0, this.interiorDoors);
+          zmb.climbY = LAB_FLOOR_YS.B1;
+          zmb.onTerminalFloor = true;
+          this.constrainLabMove(zmb, gx, gz);
           this.pushAgent(zmb);
         }
-        this.triggerAlert('⚠ 20s UNTIL TUNNEL UNLOCK: Second surge breaching Freight Bay!', 'danger');
+        this.triggerAlert('⚠ FINAL SURGE BREACHING B1 OPS TOWARD G0 BAY!', 'danger');
         this.onSound?.('crisis_warn', apc.x, apc.z);
       }
       if (apc.timer <= 0) {
@@ -2352,8 +2697,8 @@ export class OutbreakSimulation {
         this.triggerCrisisBanner(
           'APC-01 READY — BOARD REAR RAMP!',
           '装甲车尾门开启 · 立即登车撤离！',
-          'Tunnel shutter fully open • Board APC-01 at garage bay [E]',
-          '逃生隧道已开启 · 到车尾按 E 登车突围！',
+          'Mountain tunnel shutter open • Board APC-01 rear ramp [E]',
+          '山体隧道门已开启 · 到装甲车尾按 E 登车突围！',
           'info',
           6.0,
           apc.x,
@@ -2361,52 +2706,52 @@ export class OutbreakSimulation {
         );
       }
     } else if (apc.state === 'BOARDING') {
-      // Rally nearby surviving facility personnel onto the APC
-      const rampX = apc.x;
-      const rampZ = apc.z - 3.8;
+      const rampX = apc.x - 3.8;
+      const rampZ = apc.z;
       for (let i = 0; i < this.agents.length; i++) {
         const a = this.agents[i];
-        if (!a.isAlive || a.isEvacuated || a.isPlayerControlled || a.role === 'infected' || a.z < 120) continue;
+        if (!a.isAlive || a.isEvacuated || a.isPlayerControlled || a.role === 'infected' || a.climbY < 12.2) continue;
         const d = Math.hypot(rampX - a.x, rampZ - a.z);
-        if (d < 2.5) {
+        if (d < 2.6) {
           a.isEvacuated = true;
           apc.boardedCount++;
           this.totalEvacuated++;
-        } else if (d < 34) {
+        } else if (d < 28) {
           this.steerTowards(a, rampX, rampZ, a.baseSpeed, dt);
         }
       }
     } else if (apc.state === 'DEPARTING') {
-      const speed = Math.min(13.5, (apc.z - apc.startZ) * 0.48 + 6.5);
-      apc.z += speed * dt;
-      // Crush any infected directly along the escape tunnel ramp
+      const startX = apc.startX ?? LAB_APC_START_X;
+      const exitX = apc.exitX ?? LAB_EXIT_X;
+      const speed = Math.min(13.5, Math.max(0, apc.x - startX) * 0.52 + 6.5);
+      apc.x += speed * dt;
       const nearby = [...this.spatial.queryRadius(apc.x, apc.z, 5.2, this.neighborBuffer)];
       const fpPlayer = this.firstPerson.playerId !== null ? this.getAgentById(this.firstPerson.playerId) : null;
       for (let i = 0; i < nearby.length; i++) {
         const z = nearby[i];
-        if (!z.isAlive || z.role !== 'infected') continue;
-        if (Math.abs(z.x - apc.x) <= 3.1 && Math.abs(z.z - apc.z) <= 4.4) {
+        if (!z.isAlive || z.role !== 'infected' || z.climbY < 11.5) continue;
+        if (Math.abs(z.x - apc.x) <= 4.4 && Math.abs(z.z - apc.z) <= 3.1) {
           this.damageInfected(apc.playerAboard ? fpPlayer : null, z, 420, {
             headshot: false,
             impulse: 12,
-            originX: apc.x,
-            originZ: apc.z - 2
+            originX: apc.x - 2,
+            originZ: apc.z
           });
           this.onSound?.('body_thud', z.x, z.z);
         }
       }
       if (apc.playerAboard && fpPlayer && fpPlayer.isAlive) {
-        fpPlayer.x = apc.x;
-        fpPlayer.z = apc.z - 2.6;
-        fpPlayer.climbY = 1.15;
+        fpPlayer.x = apc.x - 2.6;
+        fpPlayer.z = apc.z;
+        fpPlayer.climbY = apcY + 1.15;
       }
-      if (apc.z >= apc.exitZ) {
+      if (apc.x >= exitX) {
         apc.state = 'ESCAPED';
         if (apc.playerAboard && this.firstPerson.active && this.firstPerson.outcome === 'PLAYING') {
           if (fpPlayer) fpPlayer.isEvacuated = true;
           this.firstPerson.outcome = 'ESCAPED';
           this.onSound?.('cure', apc.x, apc.z);
-          this.triggerAlert(`🚐 ESCAPE SUCCESSFUL: APC-01 cleared the BSL-4 tunnel with ${apc.boardedCount} survivors!`, 'info');
+          this.triggerAlert(`🚐 ESCAPE SUCCESSFUL: APC-01 cleared the mountain tunnel with ${apc.boardedCount} survivors!`, 'info');
         }
       }
     }
@@ -2585,6 +2930,92 @@ export class OutbreakSimulation {
     const point = KTX_GATES[id];
     this.transmitRadio({ kind: open ? 'gateOpening' : 'gateClosing', place: point.label });
     this.onSound?.('gate_slam', point.x, point.z);
+  }
+
+  private constrainLabMove(agent: AgentData, oldX: number, oldZ: number): void {
+    if (
+      !this.isLabFacility ||
+      agent.onWallDeck ||
+      agent.fallY > 0.05 ||
+      agent.climbingShaftId ||
+      (agent.pounceTimer ?? 0) > 0
+    ) {
+      return;
+    }
+    if (this.extractionApc.active && this.extractionApc.playerAboard && agent.isPlayerControlled) return;
+    const previous = labSurfaceAt(oldX, oldZ, agent.climbY);
+    const supportedHeight = previous ? labSurfaceHeight(previous, oldX, oldZ) : agent.climbY;
+    const radius = agent.isPlayerControlled ? 0.52 : 0.4;
+
+    const heightAt = (x: number, z: number): number | null => {
+      if (this.city.labReactorCore && supportedHeight < 5.6) {
+        const rc = this.city.labReactorCore;
+        const limit = rc.radius + radius;
+        if (Math.abs(x - rc.x) < limit && Math.abs(z - rc.z) < limit) return null;
+      }
+      if (this.extractionApc.shutterOpenFraction < 0.72 && supportedHeight >= 12.2 && x > LAB_TUNNEL_GATE_X - 1.2) {
+        return null;
+      }
+      for (let i = 0; i < LAB_BOXES.length; i++) {
+        const box = LAB_BOXES[i];
+        if (supportedHeight < box.y - 0.35 || supportedHeight >= box.y + box.height - 0.03) continue;
+        const halfW = box.width * 0.5 + radius;
+        const halfD = box.depth * 0.5 + radius;
+        const depth = (px: number, pz: number) => Math.min(halfW - Math.abs(px - box.x), halfD - Math.abs(pz - box.z));
+        const before = depth(oldX, oldZ);
+        if (before > 0) {
+          if (depth(x, z) >= before) return null;
+        } else if (
+          depth(x, z) > 0 ||
+          segmentIntersectsAABB(oldX, oldZ, x, z, box.x - halfW, box.x + halfW, box.z - halfD, box.z + halfD)
+        ) {
+          return null;
+        }
+      }
+      for (let di = 0; di < this.interiorDoors.length; di++) {
+        const door = this.interiorDoors[di];
+        if (!door.isLocked || door.isBroken) continue;
+        if (Math.abs(supportedHeight - (door.floorY ?? 0)) > 2.2) continue;
+        const acrossX = door.side === 'N' || door.side === 'S';
+        const halfW = (acrossX ? door.width * 0.5 : 0.34) + radius;
+        const halfD = (acrossX ? 0.34 : door.width * 0.5) + radius;
+        const depth = (px: number, pz: number) => Math.min(halfW - Math.abs(px - door.x), halfD - Math.abs(pz - door.z));
+        const before = depth(oldX, oldZ);
+        if (before > 0) {
+          if (depth(x, z) >= before) return null;
+        } else if (
+          depth(x, z) > 0 ||
+          segmentIntersectsAABB(oldX, oldZ, x, z, door.x - halfW, door.x + halfW, door.z - halfD, door.z + halfD)
+        ) {
+          return null;
+        }
+      }
+      const surface = labSurfaceAt(x, z, supportedHeight);
+      if (surface) {
+        if (previous && !labCanWalkBetween(previous, surface)) return null;
+        return labSurfaceHeight(surface, x, z);
+      }
+      return null;
+    };
+
+    const candidates = [
+      [agent.x, agent.z],
+      [agent.x, oldZ],
+      [oldX, agent.z]
+    ];
+    for (const [x, z] of candidates) {
+      const y = heightAt(x, z);
+      if (y === null) continue;
+      agent.x = x;
+      agent.z = z;
+      agent.climbY = y;
+      agent.onTerminalFloor = y > 0.05;
+      return;
+    }
+    agent.x = oldX;
+    agent.z = oldZ;
+    agent.vx = 0;
+    agent.vz = 0;
   }
 
   private constrainKtxMove(agent: AgentData, oldX: number, oldZ: number): void {
@@ -3780,6 +4211,7 @@ export class OutbreakSimulation {
               this.interiorDoors
             );
             this.constrainKtxMove(att, oldX, oldZ);
+            this.constrainLabMove(att, oldX, oldZ);
           }
           this.releaseGrapple(a);
           a.stunnedTimer = 0;
@@ -4072,14 +4504,7 @@ export class OutbreakSimulation {
       return;
     }
     if (this.isLabFacility && a.perceptionCooldown <= 0) {
-      const roomCandidates = this.city.getBuildingsNearPos(a.x, a.z, this.buildingBuffer, 2);
-      for (let ri = 0; ri < roomCandidates.length; ri++) {
-        const room = roomCandidates[ri];
-        if (room.interior && room.interior.theme !== 'lab_airlock' && this.insideBuilding(room, a)) {
-          this.tryLockRoomDoorsForRefuge(a, room);
-          break;
-        }
-      }
+      this.tryLockLabGlassDoors(a);
     }
     if (this.isLabFacility && !a.avoidsEvacuation && this.guideCivilianInLab(a, dt)) {
       if (a.perceptionCooldown <= 0) a.perceptionCooldown = 0.35;
@@ -4148,14 +4573,7 @@ export class OutbreakSimulation {
 
       a.perceivedThreats = threatCount;
       if (this.isLabFacility && threatCount > 0) {
-        const roomCandidates = this.city.getBuildingsNearPos(a.x, a.z, this.buildingBuffer, 2);
-        for (let ri = 0; ri < roomCandidates.length; ri++) {
-          const room = roomCandidates[ri];
-          if (room.interior && room.interior.theme !== 'lab_airlock' && this.insideBuilding(room, a)) {
-            this.tryLockRoomDoorsForRefuge(a, room);
-            break;
-          }
-        }
+        this.tryLockLabGlassDoors(a);
       }
 
       if (nearestThreat) {
@@ -4439,26 +4857,33 @@ export class OutbreakSimulation {
 
   private updateCivilianEvacuationStage(): void {
     if ((!this.layeredKtx && !this.isLabFacility) || this.civilianEvacuationStage === 2) return;
-    const infectedAtOrBeyond = (z: number) =>
-      this.agents.some((a) => a.isAlive && a.role === 'infected' && !a.isTrainPassenger && a.z >= z - (this.isLabFacility ? 14 : 22));
     if (this.isLabFacility) {
       const anyPodBreached = this.labPods.some((p) => p.breached);
-      const stage = this.labAirlockBreachNotified.has(1) ||
-        this.labAirlockBreachNotified.has(2) ||
-        infectedAtOrBeyond(LAB_AIRLOCK_ZS[0] + 20)
-        ? 2
-        : this.civilianEvacuationStage === 0 && (anyPodBreached || infectedAtOrBeyond(LAB_AIRLOCK_ZS[0] - 8))
-        ? 1
-        : this.civilianEvacuationStage;
+      let maxInfectedY = 0;
+      for (let i = 0; i < this.agents.length; i++) {
+        const a = this.agents[i];
+        if (a.isAlive && a.role === 'infected' && a.climbY > maxInfectedY) {
+          maxInfectedY = a.climbY;
+        }
+      }
+      const stage =
+        maxInfectedY >= 7.0 || this.labFloorFront === 'B2' || this.labFloorFront === 'B1' || this.labFloorFront === 'G0'
+          ? 2
+          : this.civilianEvacuationStage === 0 && (anyPodBreached || maxInfectedY >= 4.0)
+          ? 1
+          : this.civilianEvacuationStage;
       if (stage === this.civilianEvacuationStage) return;
       this.civilianEvacuationStage = stage;
-      const message = stage === 1
-        ? 'BIO-CONTAINMENT ALERT: Zones 2–4 personnel evacuate south through Airlock Beta!'
-        : 'FACILITY-WIDE EVACUATION: All personnel report to Zone 8 Extraction Garage (APC-01)!';
+      const message =
+        stage === 1
+          ? 'BIO-CONTAINMENT ALERT: B4–B3 personnel ascend the East spiral to B2 Skybridge & Dormitories!'
+          : 'FACILITY-WIDE EVACUATION: Ascend spiral through B1 Ops to G0 Extraction Cavern (APC-01)!';
       this.triggerAlert(message, 'warn');
-      this.addEventLog('evac', message, 0, stage === 1 ? LAB_AIRLOCK_ZS[0] : LAB_AIRLOCK_ZS[1]);
+      this.addEventLog('evac', message, 0, stage === 1 ? 0 : -21);
       return;
     }
+    const infectedAtOrBeyond = (z: number) =>
+      this.agents.some((a) => a.isAlive && a.role === 'infected' && !a.isTrainPassenger && a.z >= z - 22);
     const [first, second] = this.defenseWalls;
     if (!first || !second) return;
     const stage = second.breachedNotified || infectedAtOrBeyond(second.z) ? 2 :
@@ -4469,6 +4894,33 @@ export class OutbreakSimulation {
       'EVACUATION: Sector 3 and rally groups, proceed to KTX.';
     this.triggerAlert(message, 'warn');
     this.addEventLog('evac', message, 0, stage === 1 ? first.z : second.z);
+  }
+
+  private tryLockLabGlassDoors(a: AgentData): void {
+    for (let di = 0; di < this.interiorDoors.length; di++) {
+      const door = this.interiorDoors[di];
+      if (door.doorKind !== 'glass' || door.isBroken || door.isLocked) continue;
+      if (Math.abs((door.floorY ?? 0) - a.climbY) > 2.0) continue;
+      if (Math.hypot(door.x - a.x, door.z - a.z) > 7.5) continue;
+      const near = this.spatial.queryRadius(door.x, door.z, 9.0, this.neighborBuffer);
+      let threatNear = false;
+      let friendlyInDoorway = false;
+      for (let i = 0; i < near.length; i++) {
+        const other = near[i];
+        if (!other.isAlive || Math.abs(other.climbY - a.climbY) > 2.2) continue;
+        if (other.role === 'infected') {
+          threatNear = true;
+        } else if (Math.hypot(other.x - door.x, other.z - door.z) < 0.85) {
+          friendlyInDoorway = true;
+          break;
+        }
+      }
+      if (threatNear && !friendlyInDoorway) {
+        door.isLocked = true;
+        this.onSound?.('gate_slam', door.x, door.z);
+        this.logAgentAction(a, `Sealed glass bulkhead ${door.label}!`);
+      }
+    }
   }
 
   private tryLockRoomDoorsForRefuge(a: AgentData, room: BuildingData): void {
@@ -4484,7 +4936,7 @@ export class OutbreakSimulation {
         if (!other.isAlive) continue;
         if (other.role === 'infected') {
           if (!this.insideBuilding(room, other)) threatOutside = true;
-        } else if (Math.hypot(other.x - door.x, other.z - door.z) < 1.6) {
+        } else if (Math.hypot(other.x - door.x, other.z - door.z) < 0.85) {
           friendlyInDoorway = true;
           break;
         }
@@ -4497,71 +4949,53 @@ export class OutbreakSimulation {
     }
   }
 
-  private isLabAirlockPassable(chamber: BuildingData): boolean {
-    if (!chamber.interior) return false;
-    return chamber.interior.doorIds.every((id) => {
-      const d = this.interiorDoors.find((door) => door.id === id);
-      return !d || d.isBroken || !d.isLocked;
-    });
-  }
-
   private guideCivilianInLab(a: AgentData, dt: number): boolean {
-    if (a.z >= LAB_AIRLOCK_ZS[2] + 5.8) {
+    if (a.climbY >= 12.2 && a.x >= 16.5) {
       if (a.civState === 'SHELTERED') this.removeAgentFromShelter(a);
       if (this.extractionApc.state === 'BOARDING') {
-        this.moveToGateGoal(
-          a,
-          { x: this.extractionApc.x, z: this.extractionApc.z - 3.8 },
-          'Boarding APC-01',
-          a.baseSpeed * 1.35,
-          dt
-        );
+        const boardX = this.extractionApc.x - 3.6;
+        const boardZ = this.extractionApc.z;
+        a.destinationLabel = 'Boarding APC-01';
+        this.steerTowards(a, boardX, boardZ, a.baseSpeed * 1.35, dt);
         return true;
       }
-      const rally = { x: ((a.id % 11) - 5) * 2.8, z: 133 + (a.id % 4) * 2.4 };
-      if (Math.hypot(a.x - rally.x, a.z - rally.z) <= 2.4) {
+      const rally = { x: 23.0 + (a.id % 5) * 1.4, z: -24.0 + (a.id % 4) * 1.8 };
+      a.destinationLabel = 'Holding at G0 Cavern Extraction Bay (APC-01)';
+      if (Math.hypot(a.x - rally.x, a.z - rally.z) <= 2.2) {
         a.vx *= 0.6;
         a.vz *= 0.6;
-        a.destinationLabel = 'Holding at Extraction Garage (APC-01)';
         return true;
       }
-      this.moveToGateGoal(a, rally, 'Holding at Extraction Garage (APC-01)', a.baseSpeed * 1.25, dt);
+      this.steerTowards(a, rally.x, rally.z, a.baseSpeed * 1.25, dt);
       return true;
     }
-    if (this.civilianEvacuationStage === 0 && a.civState !== 'FLEEING' && a.civState !== 'EVACUATING') return false;
-    if (this.civilianEvacuationStage === 1 && a.z >= LAB_AIRLOCK_ZS[1] + 5.5 && a.civState !== 'FLEEING') return false;
 
-    const lineIndex = a.z < LAB_AIRLOCK_ZS[0] + 5.5 ? 1 : a.z < LAB_AIRLOCK_ZS[1] + 5.5 ? 2 : 3;
-    const prefix = `BLD-LAB-AIRLOCK-${lineIndex}`;
-    let bestChamber: BuildingData | null = null;
-    let bestScore = Infinity;
-    for (let i = 0; i < this.city.buildings.length; i++) {
-      const b = this.city.buildings[i];
-      if (!b.id.startsWith(prefix)) continue;
-      const passable = this.isLabAirlockPassable(b);
-      const score = Math.abs(b.x - a.x) + (passable ? 0 : 250);
-      if (score < bestScore) {
-        bestScore = score;
-        bestChamber = b;
+    if (this.civilianEvacuationStage === 0 && a.civState !== 'FLEEING' && a.civState !== 'EVACUATING') return false;
+    if (this.civilianEvacuationStage === 1 && a.climbY >= 6.8 && a.civState !== 'FLEEING') return false;
+
+    const gate11 = this.interiorDoors.find((d) => d.id === 11);
+    const gate12 = this.interiorDoors.find((d) => d.id === 12);
+    const g0Passable = (!gate11 || gate11.isBroken || !gate11.isLocked) && (!gate12 || gate12.isBroken || !gate12.isLocked);
+    const gx = g0Passable ? 24.5 : 2.0;
+    const gy = g0Passable ? 13.5 : 10.2;
+    const gz = g0Passable ? -21.0 : -21.0;
+
+    if (a.repathCooldown <= 0 && a.pathIndex >= a.path.length) {
+      const path = this.requestLabPath(a, gx, gy, gz, false);
+      if (path?.length) {
+        a.path = path;
+        a.pathIndex = 0;
+        a.repathCooldown = 1.1;
+      } else {
+        a.repathCooldown = 0.45;
       }
     }
-    if (!bestChamber) return false;
-
-    const canCross = this.isLabAirlockPassable(bestChamber);
-    if (!canCross) {
-      const immediateThreat = this.spatial
-        .queryRadius(a.x, a.z, 10, this.neighborBuffer)
-        .some((other) => other.isAlive && other.role === 'infected');
-      if (immediateThreat) return false;
+    a.destinationLabel = g0Passable ? 'Ascending Spiral to G0 Extraction Cavern' : 'Holding at B1 Ops Extraction Gate';
+    if (a.pathIndex < a.path.length) {
+      this.moveAlongPath(a, a.baseSpeed * 1.3, dt);
+    } else {
+      this.steerTowards(a, gx, gz, a.baseSpeed * 1.25, dt);
     }
-    const lane = ((a.id % 3) - 1) * 0.9;
-    const goal = canCross
-      ? { x: bestChamber.x + lane, z: bestChamber.z + 7.5 }
-      : { x: bestChamber.x + lane * 2.2, z: bestChamber.z - 9.5 };
-    const destination = canCross
-      ? `Evacuating through ${bestChamber.name}`
-      : `Waiting outside ${bestChamber.name}`;
-    this.moveToGateGoal(a, goal, destination, a.baseSpeed * 1.3, dt);
     return true;
   }
 
@@ -4696,6 +5130,32 @@ export class OutbreakSimulation {
   private updateInfected(z: AgentData, dt: number): void {
     if (this.wallCrossings.has(z.id)) return;
     const isTyrant = z.zombieVariant === 'tyrant';
+    if (isTyrant && (z.bossDownedTimer ?? 0) > 0) {
+      z.bossDownedTimer = Math.max(0, z.bossDownedTimer! - dt);
+      z.vx = 0;
+      z.vz = 0;
+      z.zombieState = 'WANDERING';
+      z.destinationLabel = `Downed — Recovering (${Math.ceil(z.bossDownedTimer)}s)`;
+      if (z.bossDownedTimer === 0) {
+        z.health = z.maxHealth;
+        z.bossPhase = 2;
+        z.baseSpeed = 4.45;
+        z.bossKneelTimer = 0;
+        z.bossChargeTimer = 0;
+        this.onSound?.('tyrant_roar', z.x, z.z);
+        this.triggerAlert('⚠ SUBJECT-00 TYRANT RECOVERED — PHASE 2 RELENTLESS PURSUIT!', 'danger');
+        if (this.firstPerson.active) {
+          this.firstPerson.lastCallout = {
+            seq: ++this.killCalloutSeq,
+            kind: 'brute',
+            textEn: '☠ SUBJECT-00 RECOVERED — RUN OR STAGGER AGAIN!',
+            textZh: '☠ 暴君已重新起身 — 无法彻底消灭，快撤离！',
+            timestamp: this.simTime
+          };
+        }
+      }
+      return;
+    }
     if (isTyrant && (z.bossKneelTimer ?? 0) > 0) {
       z.bossKneelTimer = Math.max(0, z.bossKneelTimer! - dt);
       z.vx = 0;
@@ -4713,10 +5173,109 @@ export class OutbreakSimulation {
       this.onSound?.('tyrant_roar', z.x, z.z);
       this.triggerAlert('⚠ SUBJECT-00 TYRANT ENRAGED — Phase 2 Sprint & Charge Unlocked!', 'danger');
     }
+    if (z.zombieVariant === 'stalker' && z.climbingShaftId) {
+      const shaft = LAB_SHAFTS.find((s) => s.id === z.climbingShaftId) ?? LAB_SHAFTS[0];
+      if (!shaft) {
+        z.climbingShaftId = null;
+      } else {
+        z.x = shaft.x;
+        z.z = shaft.z;
+        z.vx = 0;
+        z.vz = 0;
+        z.climbY = Math.min(shaft.topY, z.climbY + 3.4 * dt);
+        z.onTerminalFloor = true;
+        z.zombieState = 'PURSUING';
+        z.destinationLabel = 'Climbing East Maintenance Shaft';
+        z.animPhase += dt * 11;
+        if (z.climbY >= shaft.topY - 0.05) {
+          z.x = shaft.exitX;
+          z.z = shaft.exitZ;
+          z.climbY = shaft.topY;
+          z.climbingShaftId = null;
+          z.path = [];
+          z.pathIndex = 0;
+        }
+        return;
+      }
+    }
+    if (z.zombieVariant === 'stalker' && (z.pounceTimer ?? 0) > 0) {
+      const prevTimer = z.pounceTimer!;
+      z.pounceTimer = Math.max(0, prevTimer - dt);
+      const t = Math.min(1, 1 - z.pounceTimer / 0.52);
+      const sx = z.pounceStartX ?? z.x;
+      const sy = z.pounceStartY ?? z.climbY;
+      const sz = z.pounceStartZ ?? z.z;
+      const tx = z.pounceTargetX ?? z.x;
+      const ty = z.pounceTargetY ?? z.climbY;
+      const tz = z.pounceTargetZ ?? z.z;
+      z.x = sx + (tx - sx) * t;
+      z.z = sz + (tz - sz) * t;
+      z.climbY = sy + (ty - sy) * t + Math.sin(t * Math.PI) * 1.85;
+      z.onTerminalFloor = z.climbY > 0.05;
+      z.vx = (tx - sx) / 0.52;
+      z.vz = (tz - sz) / 0.52;
+      z.rotationY = Math.atan2(tx - sx, tz - sz);
+      z.zombieState = 'ATTACKING';
+      z.destinationLabel = 'Vertical Pounce';
+      if (z.pounceTimer === 0) {
+        const landed = this.isLabFacility ? labSurfaceAt(z.x, z.z, z.climbY) : undefined;
+        if (landed) {
+          z.climbY = labSurfaceHeight(landed, z.x, z.z);
+          z.onTerminalFloor = z.climbY > 0.05;
+        } else if (this.isLabFacility && z.climbY > 1.0) {
+          z.fallY = z.climbY;
+          z.climbY = 0;
+          z.fallVy = -1.2;
+          z.onTerminalFloor = false;
+        }
+        z.vx = 0;
+        z.vz = 0;
+        const pounceVictim = this.getAgentById(z.targetAgentId);
+        if (
+          pounceVictim &&
+          pounceVictim.isAlive &&
+          pounceVictim.role !== 'infected' &&
+          Math.hypot(pounceVictim.x - z.x, pounceVictim.z - z.z, pounceVictim.climbY - z.climbY) <= 1.95
+        ) {
+          z.attackCooldown = 0.85;
+          this.performZombieAttack(z, pounceVictim);
+        }
+      }
+      return;
+    }
+    if (z.zombieVariant === 'stalker' && (z.pounceWindup ?? 0) > 0) {
+      z.pounceWindup = Math.max(0, z.pounceWindup! - dt);
+      z.vx = 0;
+      z.vz = 0;
+      z.zombieState = 'ATTACKING';
+      z.destinationLabel = 'Crouching to Pounce';
+      if (z.pounceWindup === 0) {
+        z.pounceTimer = 0.52;
+        z.pounceStartX = z.x;
+        z.pounceStartY = z.climbY;
+        z.pounceStartZ = z.z;
+        this.onSound?.('stalker_screech', z.x, z.z);
+      }
+      return;
+    }
     if (z.fallY > 0 || z.stunnedTimer > 0) {
       z.vx *= 0.6;
       z.vz *= 0.6;
       return;
+    }
+    if (this.isLabFacility && z.zombieVariant === 'stalker' && !z.climbingShaftId && z.climbY >= 3.5 && z.climbY <= 5.6) {
+      const shaft = LAB_SHAFTS[0];
+      if (shaft && Math.hypot(z.x - shaft.entryX, z.z - shaft.entryZ) <= 2.6) {
+        const tgt = this.getAgentById(z.targetAgentId);
+        const needClimb = (tgt && tgt.climbY > z.climbY + 2.5) || this.labFloorFront === 'B1' || this.labFloorFront === 'G0';
+        if (needClimb) {
+          z.climbingShaftId = shaft.id;
+          z.x = shaft.x;
+          z.z = shaft.z;
+          this.onSound?.('stalker_screech', z.x, z.z);
+          return;
+        }
+      }
     }
 
     if (z.grappleTargetId !== null) {
@@ -4747,6 +5306,7 @@ export class OutbreakSimulation {
         z.x += (victim.x - (dx / d) * targetGap - z.x) * pull;
         z.z += (victim.z - (dz / d) * targetGap - z.z) * pull;
         this.constrainKtxMove(z, oldX, oldZ);
+        this.constrainLabMove(z, oldX, oldZ);
         z.destinationLabel =
           z.attackMode === 'tackle_pin'
             ? `Pinning & Mauling ${victim.name}`
@@ -4808,7 +5368,7 @@ export class OutbreakSimulation {
 
     const cryoMult = (z.slowedTimer ?? 0) > 0 ? 0.45 : 1.0;
     const hordeFrenzy = z.perceivedThreats >= 4 ? 1.1 : 1.0;
-    const breachMult = isTyrant ? 6.5 : z.zombieVariant === 'brute' ? 3.0 : 1.0;
+    const breachMult = isTyrant ? 6.5 : z.zombieVariant === 'brute' ? 3.0 : z.zombieVariant === 'armored' ? 1.5 : 1.0;
 
     if (hasTarget) {
       const tr = this.expressTrain;
@@ -4887,10 +5447,28 @@ export class OutbreakSimulation {
           }
         }
         if (z.attackCooldown <= 0) {
-          z.attackCooldown = isTyrant ? 1.25 : z.zombieVariant === 'runner' ? 0.72 : 0.92;
+          z.attackCooldown = isTyrant ? 1.25 : z.zombieVariant === 'runner' || z.zombieVariant === 'stalker' ? 0.72 : 0.92;
           this.performZombieAttack(z, currentTarget);
         }
       } else {
+        if (
+          this.isLabFacility &&
+          z.zombieVariant === 'stalker' &&
+          !z.climbingShaftId &&
+          (z.pounceTimer ?? 0) <= 0 &&
+          (z.pounceWindup ?? 0) <= 0 &&
+          z.attackCooldown <= 0 &&
+          targetDist >= 3.2 &&
+          targetDist <= 9.5 &&
+          Math.abs(currentTarget.climbY - z.climbY) <= 3.6
+        ) {
+          z.pounceWindup = 0.55;
+          z.pounceTargetX = currentTarget.x;
+          z.pounceTargetY = currentTarget.climbY;
+          z.pounceTargetZ = currentTarget.z;
+          z.rotationY = Math.atan2(currentTarget.x - z.x, currentTarget.z - z.z);
+          return;
+        }
         if (
           isTyrant &&
           z.bossPhase === 2 &&
@@ -4915,8 +5493,12 @@ export class OutbreakSimulation {
             : z.bossPhase === 2
             ? 4.65
             : 3.55
+          : z.zombieVariant === 'stalker'
+          ? 6.4
           : z.zombieVariant === 'runner'
           ? 6.1
+          : z.zombieVariant === 'armored'
+          ? 3.4
           : z.zombieVariant === 'brute'
           ? 4.3
           : 4.95;
@@ -5022,6 +5604,54 @@ export class OutbreakSimulation {
     for (let di = 0; di < this.interiorDoors.length; di++) {
       const door = this.interiorDoors[di];
       if (!door.isLocked || door.isBroken) continue;
+      if (this.isLabFacility) {
+        if (Math.abs(z.climbY - (door.floorY ?? 0)) > 2.2) continue;
+        const distDoor = Math.hypot(z.x - door.x, z.z - door.z);
+        if (distDoor >= 2.35) continue;
+        z.zombieState = 'BREACHING';
+        z.destinationLabel = door.welded ? `Pounding Welded ${door.label}` : `Pounding ${door.label}`;
+        z.rotationY = Math.atan2(door.x - z.x, door.z - z.z);
+        z.vx = 0;
+        z.vz = 0;
+        const prevTick = Math.floor(door.lastHitTime / 0.55);
+        door.integrity -= dt * 13 * hordeFrenzy * breachMult;
+        door.lastHitTime = this.simTime;
+        if (Math.floor(this.simTime / 0.55) !== prevTick) {
+          this.effects.push({
+            type: 'door_pound',
+            x: door.x,
+            y: (door.floorY ?? 0) + 1.4,
+            z: door.z,
+            age: 0,
+            duration: 0.42
+          });
+          if (this.onSound) this.onSound('door_pound', door.x, door.z);
+        }
+        if (door.integrity <= 0) {
+          door.integrity = 0;
+          door.isBroken = true;
+          door.isLocked = false;
+          const dX = door.side === 'E' ? 1 : door.side === 'W' ? -1 : 0;
+          const dZ = door.side === 'S' ? 1 : door.side === 'N' ? -1 : 0;
+          this.effects.push({
+            type: 'window_shatter',
+            x: door.x,
+            y: (door.floorY ?? 0) + 1.5,
+            z: door.z,
+            dirX: dX,
+            dirZ: dZ,
+            age: 0,
+            duration: 1.1
+          });
+          if (this.onSound) this.onSound('window_shatter', door.x, door.z);
+          this.addEventLog('infection', `BULKHEAD BREACHED: Infected shattered ${door.label}!`, door.x, door.z);
+          this.triggerAlert(`${door.label} SHATTERED!`, 'danger');
+          if (door.id === 1 || door.id === 2) this.orderLabSquadFallback('B2');
+          else if (door.id === 8) this.orderLabSquadFallback('B1');
+          else if (door.id === 9 || door.id === 10 || door.id === 11) this.orderLabSquadFallback('G0');
+        }
+        return;
+      }
       const distDoor = door.isAirlock
         ? (Math.abs(z.x - door.x) <= door.width * 0.5 + 0.8 && Math.abs(z.z - door.z) < 2.35 ? 1 : 99)
         : Math.hypot(z.x - door.x, z.z - door.z);
@@ -5074,38 +5704,11 @@ export class OutbreakSimulation {
             if (this.onSound) this.onSound('window_shatter', door.x, door.z);
             this.addEventLog(
               'infection',
-              door.isAirlock
-                ? `AIRLOCK BREACHED: Infected shattered ${door.label}!`
-                : `DOOR SHATTERED: Infected broke through ${door.label}!`,
+              `DOOR SHATTERED: Infected broke through ${door.label}!`,
               door.x,
               door.z
             );
             this.triggerAlert(`${door.label} SHATTERED!`, 'danger');
-            if (door.isAirlock && door.airlockLine && !this.labAirlockBreachNotified.has(door.airlockLine)) {
-              const lineIdx = door.airlockLine;
-              this.labAirlockBreachNotified.add(lineIdx);
-              this.policeFrontZ = Math.max(this.policeFrontZ, LAB_AIRLOCK_ZS[lineIdx - 1] + 5.5);
-              this.commanderOrder = this.fallbackLabel(null);
-              const airlockTag = lineIdx === 1 ? 'AIRLOCK α' : lineIdx === 2 ? 'AIRLOCK β' : 'AIRLOCK γ';
-              const airlockZh = lineIdx === 1 ? 'Alpha 气密闸失守' : lineIdx === 2 ? 'Beta 气密闸失守' : 'Gamma 气密闸失守';
-              this.triggerCrisisBanner(
-                `${airlockTag} BREACHED — FALL BACK`,
-                `${airlockZh} · 全员向南撤离`,
-                lineIdx < 3 ? 'Security units withdrawing to next airlock bulkhead!' : 'Defend APC-01 in Extraction Garage!',
-                lineIdx < 3 ? '安保部队正退守下一道气密防线！' : '在地下车库死守 APC-01！',
-                'danger',
-                5.2,
-                door.x,
-                door.z
-              );
-              for (const officer of this.agents) {
-                if (!officer.isAlive || officer.isEvacuated || officer.role !== 'police' ||
-                    officer.isPlayerControlled || officer.isHunter) continue;
-                if (!this.canReinforceAt(officer.z) && !this.fallbacks.has(officer.id)) {
-                  this.orderPoliceFallback(officer);
-                }
-              }
-            }
           }
           return;
         }
@@ -5208,25 +5811,38 @@ export class OutbreakSimulation {
       }
     }
     if ((reached || z.path.length === 0) && z.repathCooldown <= 0) {
-      // On Citadel Express, bias wandering zombies southward toward the next defense line / station!
-      let goalNode;
-      if ((this.config.mapId === 'citadel_express' || this.config.mapId === 'bsl4_lab') && this.rng.chance(0.7)) {
-        const targetZ = Math.min(this.city.cityHalfZ - 10, z.z + 52);
-        const gateXs = this.city.wallDefs[0]?.gateXs ?? [-52, 26];
-        const targetX = this.rng.chance(0.6)
-          ? this.rng.pick(gateXs)
-          : this.rng.range(-this.city.cityHalfX + 18, this.city.cityHalfX - 18);
-        goalNode = this.city.findNearestNode(targetX, targetZ);
+      if (this.isLabFacility) {
+        const upward = LAB_WAYPOINTS_3D.filter((wp) => wp.y >= z.climbY - 0.5);
+        const wp = this.rng.pick(upward.length > 0 ? upward : LAB_WAYPOINTS_3D);
+        const path = this.requestLabPath(z, wp.x, wp.y, wp.z, true);
+        if (path?.length) {
+          z.path = path;
+          z.pathIndex = 0;
+          z.repathCooldown = 1.0;
+        } else {
+          z.repathCooldown = 0.35;
+        }
       } else {
-        goalNode = this.rng.pick(this.city.navNodes);
-      }
-      const path = this.requestPath(z.x, z.z, goalNode.x, goalNode.z, true);
-      if (path?.length) {
-        z.path = path;
-        z.pathIndex = 0;
-        z.repathCooldown = 1.0;
-      } else {
-        z.repathCooldown = 0.35;
+        // On Citadel Express, bias wandering zombies southward toward the next defense line / station!
+        let goalNode;
+        if (this.config.mapId === 'citadel_express' && this.rng.chance(0.7)) {
+          const targetZ = Math.min(this.city.cityHalfZ - 10, z.z + 52);
+          const gateXs = this.city.wallDefs[0]?.gateXs ?? [-52, 26];
+          const targetX = this.rng.chance(0.6)
+            ? this.rng.pick(gateXs)
+            : this.rng.range(-this.city.cityHalfX + 18, this.city.cityHalfX - 18);
+          goalNode = this.city.findNearestNode(targetX, targetZ);
+        } else {
+          goalNode = this.rng.pick(this.city.navNodes);
+        }
+        const path = this.requestPath(z.x, z.z, goalNode.x, goalNode.z, true);
+        if (path?.length) {
+          z.path = path;
+          z.pathIndex = 0;
+          z.repathCooldown = 1.0;
+        } else {
+          z.repathCooldown = 0.35;
+        }
       }
     }
   }
@@ -5242,7 +5858,8 @@ export class OutbreakSimulation {
     const hearing = target.civState === 'FLEEING' || target.policeState === 'ENGAGING' ||
       (target.policeState === 'RETREATING' && target.targetAgentId !== null);
     if (Math.hypot(target.x - z.x, target.z - z.z) > z.awarenessRadius + (hearing ? 6 : 0)) return false;
-    if (Math.abs(target.climbY + target.fallY - (onPyramid ? 0 : z.climbY)) > 1.6) return false;
+    const vertLimit = this.isLabFacility && z.zombieVariant === 'stalker' ? 4.2 : 1.6;
+    if (Math.abs(target.climbY + target.fallY - (onPyramid ? 0 : z.climbY)) > vertLimit) return false;
 
     const tr = this.expressTrain;
     if (tr.active && (tr.state === 'DOCKED' || this.ridingKtx(z)) && Math.abs(z.z - tr.z) <= 2.2 && Math.abs(target.z - tr.z) <= 2.2 &&
@@ -5413,6 +6030,7 @@ export class OutbreakSimulation {
         this.interiorDoors
       );
       this.constrainKtxMove(victim, oldX, oldZ);
+      this.constrainLabMove(victim, oldX, oldZ);
       victim.stunnedTimer = Math.max(victim.stunnedTimer, victim.isPlayerControlled ? 0.35 : 1.15);
 
       if (victim.role === 'civilian') {
@@ -5453,6 +6071,7 @@ export class OutbreakSimulation {
       zombie.x += (dx / len) * 1.5;
       zombie.z += (dz / len) * 1.5;
       this.constrainKtxMove(zombie, oldX, oldZ);
+      this.constrainLabMove(zombie, oldX, oldZ);
       zombie.stunnedTimer = Math.max(zombie.stunnedTimer, 0.65);
       this.logAgentAction(victim, `Repelled zombie lunge with SWAT shield!`);
       this.checkVictimCollapseOrDeath(victim);
@@ -5999,6 +6618,7 @@ export class OutbreakSimulation {
   }
 
   private canReinforceAt(z: number): boolean {
+    if (this.isLabFacility) return true;
     return z > this.policeFrontZ + 0.5 && !this.defenseWalls.some((wall) => wall.breachedNotified && z <= wall.z + 0.5);
   }
 
@@ -6062,9 +6682,7 @@ export class OutbreakSimulation {
   private fallbackLabel(wall?: DefenseWallData | null): string {
     if (wall) return `Falling back to Line ${wall.layerIndex}`;
     if (this.isLabFacility) {
-      return this.policeFrontZ < LAB_AIRLOCK_ZS[1] + 4
-        ? 'Falling back to Airlock Beta Killzone'
-        : 'Falling back to the Extraction Garage';
+      return `Falling back to ${this.labFloorFront} Defense Sector`;
     }
     return this.layeredKtx ? 'Falling back to the KTX forecourt' : 'Falling back to the inner city';
   }
@@ -6095,9 +6713,13 @@ export class OutbreakSimulation {
       ? this.groundPostForGate(wall, gate, 2 + p.id % 6)
       : this.layeredKtx ? this.ktxFallbackPost(p)
       : this.isLabFacility
-      ? this.policeFrontZ < LAB_AIRLOCK_ZS[1] + 4
-        ? { wall: null, x: ((p.id % 5) - 2) * 3.2, z: 34 + (p.id % 3) * 3.2 }
-        : { wall: null, x: ((p.id % 9) - 4) * 3.4, z: 128 + (p.id % 3) * 2.8 }
+      ? this.labFloorFront === 'B3'
+        ? { wall: null, x: 16.0 + ((p.id % 3) - 1) * 1.8, z: 16.0 + (p.id % 3) * 1.4 }
+        : this.labFloorFront === 'B2'
+        ? { wall: null, x: -16.5 + ((p.id % 3) - 1) * 1.6, z: -2.0 + (p.id % 3) * 1.5 }
+        : this.labFloorFront === 'B1'
+        ? { wall: null, x: -2.0 + ((p.id % 5) - 2) * 2.2, z: -16.5 - (p.id % 3) * 1.2 }
+        : { wall: null, x: 24.0 + (p.id % 4) * 1.8, z: -21.0 + ((p.id % 3) - 1) * 2.0 }
       : { wall: null, x: (p.id % 15 - 7) * 1.45, z: Math.min(this.city.cityHalfZ - 4, this.policeFrontZ + 11) };
     const ladder = prior && p.climbY > 0
       ? { x: p.onWallDeck ? this.chooseWallRetreatLadder(p, prior.wall, prior.ladderX) : prior.ladderX,
@@ -6260,13 +6882,27 @@ export class OutbreakSimulation {
     if (this.isLabFacility) {
       for (let di = 0; di < this.interiorDoors.length; di++) {
         const door = this.interiorDoors[di];
-        if (!door.isAirlock || door.isBroken || !door.isLocked) continue;
-        if (door.z > p.z - 0.8 && door.z < goal.z + 0.8 && Math.hypot(door.x - p.x, door.z - p.z) < 2.6) {
+        if (door.doorKind === 'timed' || door.welded || door.isBroken || !door.isLocked) continue;
+        if (Math.abs((door.floorY ?? 0) - p.climbY) < 2.2 && Math.hypot(door.x - p.x, door.z - p.z) < 2.6) {
           door.isLocked = false;
           door.manualLockUntil = this.simTime + 2.5;
           break;
         }
       }
+      if (p.repathCooldown <= 0 && (p.pathIndex >= p.path.length || p.stuckTimer > 0.65)) {
+        const goalY = LAB_FLOOR_YS[this.labFloorFront];
+        const path = this.requestLabPath(p, goal.x, goalY, goal.z, false);
+        if (path?.length) {
+          p.path = path;
+          p.pathIndex = 0;
+          p.repathCooldown = 1.1 + (p.id % 5) * 0.08;
+        } else {
+          p.repathCooldown = 0.45 + (p.id % 5) * 0.08;
+        }
+      }
+      if (p.pathIndex < p.path.length) this.moveAlongPath(p, p.baseSpeed * 1.18, dt);
+      else this.steerTowards(p, goal.x, goal.z, p.baseSpeed * 1.18, dt);
+      return;
     }
     if (p.repathCooldown <= 0 && (p.pathIndex >= p.path.length || p.stuckTimer > 0.65)) {
       const path = this.requestPath(p.x, p.z, goal.x, goal.z, false);
@@ -6287,7 +6923,11 @@ export class OutbreakSimulation {
     const inStation = this.layeredKtx && ktxContains(officer.x, officer.z);
     const canTarget = (target: AgentData | null | undefined): target is AgentData =>
       !!target?.isAlive && target.role === 'infected' &&
-      (inStation ? Math.abs(target.climbY + target.fallY - officer.climbY) <= 7.5 : Math.abs(target.climbY + target.fallY - officer.climbY) < 1.9) &&
+      (this.isLabFacility
+        ? Math.abs(target.climbY + target.fallY - officer.climbY) <= 13.0
+        : inStation
+        ? Math.abs(target.climbY + target.fallY - officer.climbY) <= 7.5
+        : Math.abs(target.climbY + target.fallY - officer.climbY) < 1.9) &&
       Math.hypot(target.x - officer.x, target.z - officer.z) <= range;
     const canSee = (target: AgentData) => this.canOfficerSee(officer, target, wall);
 
@@ -6322,7 +6962,11 @@ export class OutbreakSimulation {
   private updateGroundGuard(p: AgentData, post: { wall: DefenseWallData | null; x: number; z: number }, dt: number): void {
     const disengaging = p.policeState === 'RETREATING';
     p.policeState = 'HOLDING_POSITION';
-    p.destinationLabel = post.wall ? `Holding Line ${post.wall.layerIndex} ground post` : 'Holding KTX forecourt';
+    p.destinationLabel = post.wall
+      ? `Holding Line ${post.wall.layerIndex} ground post`
+      : this.isLabFacility
+      ? `Holding ${getBsl4DistrictAtPos(p.x, p.z, p.climbY)}`
+      : 'Holding KTX forecourt';
     p.vx = 0;
     p.vz = 0;
     p.wallAimPitch = 0;
@@ -6340,7 +6984,9 @@ export class OutbreakSimulation {
         if (!infected.isAlive || infected.role !== 'infected') continue;
         const height = p.climbY - infected.climbY - infected.fallY;
         const lower = height > 1.9;
-        if (elevatedPost) {
+        if (this.isLabFacility) {
+          if (Math.abs(height) > 13.0) continue;
+        } else if (elevatedPost) {
           if (height < -2.6) continue;
         } else if (stairPost) {
           if (Math.abs(height) > 6.5) continue;
@@ -6378,7 +7024,7 @@ export class OutbreakSimulation {
     } else {
       if (target) p.policeState = 'ENGAGING';
       if ((!target || !elevatedPost) && Math.hypot(post.x - p.x, post.z - p.z) > 2.25) {
-        if (p.climbY < 0.1 && (!this.layeredKtx || !ktxContains(p.x, p.z))) {
+        if (this.isLabFacility || (p.climbY < 0.1 && (!this.layeredKtx || !ktxContains(p.x, p.z)))) {
           this.pursuePositionSmart(p, post.x, post.z, p.baseSpeed * 0.9, dt);
         } else {
           this.steerAroundStationGround(p, post, p.baseSpeed * 0.9, dt);
@@ -6387,7 +7033,7 @@ export class OutbreakSimulation {
     }
     if (target) {
       p.rotationY = Math.atan2(target.x - p.x, target.z - p.z);
-      if (elevatedPost || stairPost) this.aimGuardAtHeight(p, target);
+      if (elevatedPost || stairPost || this.isLabFacility) this.aimGuardAtHeight(p, target);
       if (p.attackCooldown <= 0 && p.reloadTimer <= 0 && p.ammo > 0 && distance <= fireRange &&
           (elevatedPost || stairPost ? this.guardHasShot(p, p.climbY, target) : this.canOfficerSee(p, target))) {
         this.firePoliceWeapon(p, target);
@@ -6453,40 +7099,39 @@ export class OutbreakSimulation {
 
   private advanceSiegeFront(z: AgentData, dt: number): boolean {
     if (this.isLabFacility) {
-      const lineIdx = z.z < LAB_AIRLOCK_ZS[0] + 6 ? 1 : z.z < LAB_AIRLOCK_ZS[1] + 6 ? 2 : z.z < LAB_AIRLOCK_ZS[2] + 6 ? 3 : 0;
-      if (lineIdx === 0) {
-        const targetPos = { x: this.extractionApc.x, z: this.extractionApc.z - 2 };
-        if (Math.hypot(targetPos.x - z.x, targetPos.z - z.z) < 15) return false;
-        z.zombieState = 'PURSUING';
-        z.destinationLabel = 'Storming the Extraction Garage';
-        this.pursuePositionSmart(z, targetPos.x, targetPos.z - 4, z.baseSpeed, dt);
-        return true;
+      if (z.climbY >= 12.2 && Math.hypot(this.extractionApc.x - z.x, this.extractionApc.z - z.z) < 12) {
+        return false;
       }
-      const lineZ = LAB_AIRLOCK_ZS[lineIdx - 1];
-      const prefix = `BLD-LAB-AIRLOCK-${lineIdx}`;
-      let bestDoor: InteriorDoorData | null = null;
-      let bestScore = Infinity;
-      for (let i = 0; i < this.interiorDoors.length; i++) {
-        const d = this.interiorDoors[i];
-        if (!d.isAirlock || !d.buildingId.startsWith(prefix)) continue;
-        if (d.z < z.z - 1.2) continue;
-        const passBonus = d.isBroken || !d.isLocked ? 0 : 28;
-        const score = Math.abs(d.x - z.x) + Math.abs(d.z - z.z) * 0.25 + passBonus;
-        if (score < bestScore) {
-          bestScore = score;
-          bestDoor = d;
+      const isStalkerShaftRun =
+        z.zombieVariant === 'stalker' &&
+        z.climbY >= 3.5 &&
+        z.climbY < 9.5 &&
+        (this.labFloorFront === 'B1' || this.labFloorFront === 'G0');
+      const gx = isStalkerShaftRun ? LAB_SHAFTS[0].entryX : this.extractionApc.x - 2.0;
+      const gy = isStalkerShaftRun ? LAB_SHAFTS[0].bottomY : LAB_APC_Y;
+      const gz = isStalkerShaftRun ? LAB_SHAFTS[0].entryZ : this.extractionApc.z;
+
+      z.zombieState = 'PURSUING';
+      z.destinationLabel = isStalkerShaftRun ? 'Scuttling to East Pipe Shaft' : 'Ascending 3D Spiral Toward Extraction';
+      const previous = this.pursuitGoals.get(z);
+      if (!previous || previous.path !== z.path || Math.hypot(gx - previous.x, gz - previous.z) > 6) {
+        z.path = [];
+        z.pathIndex = 0;
+      }
+      if (z.repathCooldown <= 0 && z.pathIndex >= z.path.length) {
+        const path = this.requestLabPath(z, gx, gy, gz, true);
+        if (path?.length) {
+          z.path = path;
+          z.pathIndex = 0;
+          this.pursuitGoals.set(z, { x: gx, z: gz, path });
+          z.repathCooldown = 1.0 + (z.id % 5) * 0.08;
+        } else {
+          z.repathCooldown = 0.4 + (z.id % 7) * 0.06;
         }
       }
-      if (!bestDoor) return false;
-      if (bestDoor.isLocked && !bestDoor.isBroken) {
-        z.zombieState = 'BREACHING';
-        z.destinationLabel = `Assaulting ${bestDoor.label}`;
-        this.pursuePositionSmart(z, bestDoor.x, bestDoor.z - 0.8, Math.min(z.baseSpeed, 5.4), dt);
-      } else {
-        z.zombieState = 'PURSUING';
-        z.destinationLabel = `Surging through ${bestDoor.label}`;
-        this.pursuePositionSmart(z, bestDoor.x, lineZ + 7.5, Math.min(z.baseSpeed, 5.6), dt);
-      }
+      const speed = Math.min(z.baseSpeed, 5.6);
+      if (z.pathIndex < z.path.length && !this.moveAlongPath(z, speed, dt)) return true;
+      this.steerTowards(z, gx, gz, speed, dt);
       return true;
     }
     if (this.defenseWalls.length === 0) return false;
@@ -6681,7 +7326,9 @@ export class OutbreakSimulation {
 
   private guardHasShot(from: Vec2, height: number, target: AgentData, wallId?: number): boolean {
     const muzzleY = height + GUARD_MUZZLE_HEIGHT;
-    const ownSurface = height > 0.5 ? ktxSurfaceAt(from.x, from.z, height) : undefined;
+    const ownSurface = height > 0.5
+      ? (this.isLabFacility ? labSurfaceAt(from.x, from.z, height) : ktxSurfaceAt(from.x, from.z, height))
+      : undefined;
     const nearEdge =
       wallId !== undefined ||
       (!!ownSurface &&
@@ -6711,7 +7358,39 @@ export class OutbreakSimulation {
     return testAtTargetHeight(GUARD_TARGET_HEIGHT) || testAtTargetHeight(1.52);
   }
 
+  private traceLabCover(trace: ShotTrace, ownSurfaceId?: string, shootingDown = false): void {
+    const startZ = trace.ray.origin.z;
+    const endZ = startZ + trace.ray.direction.z * trace.distance;
+    const minZ = Math.min(startZ, endZ);
+    const maxZ = Math.max(startZ, endZ);
+    for (const floor of LAB_SHOT_FLOORS) {
+      if (shootingDown && floor.isStair && floor.surfaceId === ownSurfaceId) continue;
+      if (floor.minZ > maxZ || floor.maxZ < minZ) continue;
+      trace.testBox(floor.minX, floor.maxX, floor.minY, floor.maxY, floor.minZ, floor.maxZ, 'dust');
+    }
+    for (const box of LAB_BOXES) {
+      if (box.kind === 'glass_wall' || box.kind === 'railing') continue;
+      if (box.z - box.depth / 2 > maxZ || box.z + box.depth / 2 < minZ) continue;
+      trace.testBox(
+        box.x - box.width / 2,
+        box.x + box.width / 2,
+        box.y,
+        box.y + box.height,
+        box.z - box.depth / 2,
+        box.z + box.depth / 2,
+        'metal'
+      );
+    }
+    if (this.extractionApc.shutterOpenFraction < 0.72) {
+      trace.testBox(LAB_TUNNEL_GATE_X - 0.5, LAB_TUNNEL_GATE_X + 0.5, LAB_APC_Y, LAB_APC_Y + 4.0, -24.5, -17.5, 'metal');
+    }
+  }
+
   private traceRailAndStationCover(trace: ShotTrace, ownSurfaceId?: string, shootingDown = false): void {
+    if (this.isLabFacility) {
+      this.traceLabCover(trace, ownSurfaceId, shootingDown);
+      return;
+    }
     const trainDeck = this.layeredKtx ? KTX_PLATFORM_Y : 0;
     const startZ = trace.ray.origin.z;
     const endZ = startZ + trace.ray.direction.z * trace.distance;
@@ -6748,6 +7427,9 @@ export class OutbreakSimulation {
 
   private canOfficerSee(officer: AgentData, target: AgentData, wall?: DefenseWallData): boolean {
     if (wall) return this.canWallGuardSee(officer, target, wall);
+    if (this.isLabFacility) {
+      return Math.abs(officer.climbY - target.climbY - target.fallY) <= 13.0 && this.guardHasShot(officer, officer.climbY, target);
+    }
     if (this.ridingKtx(officer) !== this.ridingKtx(target)) return false;
     if (this.layeredKtx && (ktxContains(officer.x, officer.z) || ktxContains(target.x, target.z)) &&
         !this.getTrainCarForAgent(officer) && !this.getTrainCarForAgent(target)) {
@@ -6824,7 +7506,12 @@ export class OutbreakSimulation {
     damage: number,
     opts?: { headshot?: boolean; impulse?: number; hitY?: number; originX?: number; originZ?: number }
   ): void {
-    target.health -= damage;
+    const isTyrant = target.zombieVariant === 'tyrant';
+    if (isTyrant && (target.bossDownedTimer ?? 0) > 0) return;
+
+    const scaledDamage =
+      target.zombieVariant === 'armored' ? damage * (opts?.headshot ? 1.85 : 0.45) : damage;
+    target.health -= scaledDamage;
 
     const originX = opts?.originX ?? officer?.x ?? target.x;
     const originZ = opts?.originZ ?? officer?.z ?? target.z;
@@ -6833,11 +7520,26 @@ export class OutbreakSimulation {
     const len = Math.hypot(dx, dz);
     const nx = len > 0.001 ? dx / len : officer ? Math.sin(officer.rotationY) : 0;
     const nz = len > 0.001 ? dz / len : officer ? Math.cos(officer.rotationY) : 1;
-    const isTyrant = target.zombieVariant === 'tyrant';
     const brute = target.zombieVariant === 'brute' || isTyrant;
 
+    if (
+      target.zombieVariant === 'stalker' &&
+      ((target.pounceTimer ?? 0) > 0 || (target.pounceWindup ?? 0) > 0 || target.climbingShaftId)
+    ) {
+      target.pounceTimer = 0;
+      target.pounceWindup = 0;
+      target.climbingShaftId = null;
+      target.stunnedTimer = Math.max(target.stunnedTimer, 0.75);
+      if (Math.abs(target.x) < 12.2 && Math.abs(target.z) < 12.2 && target.climbY > 1.0) {
+        target.fallY = target.climbY;
+        target.climbY = 0;
+        target.fallVy = -1.5;
+        target.onTerminalFloor = false;
+      }
+    }
+
     if (isTyrant && target.isAlive && target.health > 0) {
-      target.bossStaggerDamage = (target.bossStaggerDamage ?? 0) + damage;
+      target.bossStaggerDamage = (target.bossStaggerDamage ?? 0) + scaledDamage;
       if (target.bossStaggerDamage >= 360 && (target.bossKneelTimer ?? 0) <= 0) {
         target.bossStaggerDamage = 0;
         target.bossKneelTimer = 4.5;
@@ -6884,10 +7586,12 @@ export class OutbreakSimulation {
         target.z += nz * knockDist;
         resolveWorldCollisions(target, 0.55, this.city, this.defenseWalls, this.blastGates, target.climbY, this.interiorDoors);
         this.constrainKtxMove(target, oldX, oldZ);
+        this.constrainLabMove(target, oldX, oldZ);
       } else {
         target.x += nx * knockDist * 0.6;
         target.z += nz * knockDist * 0.6;
         this.constrainKtxMove(target, oldX, oldZ);
+        this.constrainLabMove(target, oldX, oldZ);
       }
     }
 
@@ -6903,6 +7607,28 @@ export class OutbreakSimulation {
       age: 0,
       duration: opts?.headshot ? 0.48 : 0.34
     });
+
+    if (isTyrant && target.health <= 0 && target.isAlive) {
+      target.health = 1;
+      target.bossDownedTimer = 18.0;
+      target.bossDownCount = (target.bossDownCount ?? 0) + 1;
+      target.bossKneelTimer = 0;
+      target.bossChargeTimer = 0;
+      target.bossStaggerDamage = 0;
+      this.releaseGrapple(target);
+      this.onSound?.('tyrant_roar', target.x, target.z);
+      if (this.firstPerson.active) {
+        this.firstPerson.lastCallout = {
+          seq: ++this.killCalloutSeq,
+          kind: 'brute',
+          textEn: '⚡ TYRANT DOWNED FOR 18s — MOVE NOW!',
+          textZh: '⚡ 暴君被暂时击倒（18秒）— 立刻突围！',
+          timestamp: this.simTime
+        };
+      }
+      this.triggerAlert('⚡ SUBJECT-00 TYRANT DOWNED FOR 18s — PUSH TO EXTRACTION!', 'warn');
+      return;
+    }
 
     if (target.health <= 0 && target.isAlive) {
       this.releaseGrapple(target);
@@ -7002,6 +7728,15 @@ export class OutbreakSimulation {
   }
 
   private assignRandomCivilianDestination(a: AgentData): void {
+    if (this.isLabFacility) {
+      const sameFloor = LAB_WAYPOINTS_3D.filter((wp) => Math.abs(wp.y - a.climbY) < 2.2);
+      const pool = sameFloor.length > 0 ? sameFloor : LAB_WAYPOINTS_3D;
+      const wp = this.rng.pick(pool);
+      a.path = this.requestLabPath(a, wp.x, wp.y, wp.z, false) ?? [{ x: wp.x, z: wp.z }];
+      a.pathIndex = 0;
+      a.destinationLabel = `Walking to ${getBsl4DistrictAtPos(wp.x, wp.z, wp.y)}`;
+      return;
+    }
     const nodes = this.defenseWalls.length
       ? this.city.navNodes.filter((node) => this.isInSamePatrolSector(a.z, node.z))
       : this.city.navNodes;
@@ -7026,6 +7761,15 @@ export class OutbreakSimulation {
   }
 
   private assignRandomPatrolDestination(p: AgentData): void {
+    if (this.isLabFacility) {
+      const sameFloor = LAB_WAYPOINTS_3D.filter((wp) => Math.abs(wp.y - p.climbY) < 2.2);
+      const pool = sameFloor.length > 0 ? sameFloor : LAB_WAYPOINTS_3D;
+      const wp = this.rng.pick(pool);
+      p.path = this.requestLabPath(p, wp.x, wp.y, wp.z, false) ?? [{ x: wp.x, z: wp.z }];
+      p.pathIndex = 0;
+      p.destinationLabel = `Patrolling ${getBsl4DistrictAtPos(wp.x, wp.z, wp.y)}`;
+      return;
+    }
     if (this.prioritySector && this.prioritySector.active && this.rng.chance(0.65)) {
       const sectorNodes = this.city.navNodes.filter(
         (n) =>
@@ -7077,14 +7821,40 @@ export class OutbreakSimulation {
     a.civState = 'FLEEING';
     a.stateTimer = 5.5;
     a.repathCooldown = 1.1;
+    if (this.isLabFacility) {
+      const upward = LAB_WAYPOINTS_3D.filter((wp) => wp.y >= a.climbY - 0.5);
+      const candidates = upward.length > 0 ? upward : LAB_WAYPOINTS_3D;
+      let bestWp = candidates[0];
+      let bestScore = -Infinity;
+      for (const wp of candidates) {
+        const escapeDist = Math.hypot(wp.x - threatX, wp.z - threatZ);
+        const climbBonus = wp.y > a.climbY + 1.0 && !a.avoidsEvacuation ? 18 : 0;
+        const score = escapeDist + climbBonus - Math.hypot(wp.x - a.x, wp.z - a.z) * 0.35;
+        if (score > bestScore) {
+          bestScore = score;
+          bestWp = wp;
+        }
+      }
+      const fleePath = this.requestLabPath(a, bestWp.x, bestWp.y, bestWp.z, false);
+      if (fleePath?.length) {
+        a.path = fleePath;
+        a.repathCooldown = 1.1;
+      } else {
+        a.path = [{ x: bestWp.x, z: bestWp.z }];
+        a.repathCooldown = 0.4;
+      }
+      a.pathIndex = 0;
+      a.destinationLabel = `Fleeing towards ${getBsl4DistrictAtPos(bestWp.x, bestWp.z, bestWp.y)}`;
+      return;
+    }
     const halfX = this.city.cityHalfX;
     const halfZ = this.city.cityHalfZ;
 
-    // On Citadel Express and BSL-4 Lab, fleeing civilians naturally head southward toward extraction!
+    // On Citadel Express, fleeing civilians naturally head southward toward extraction!
     let fleeX: number;
     let fleeZ: number;
-    const southGoalZ = this.isLabFacility ? LAB_APC_START_Z - 14 : this.city.stationPos.z - 12;
-    if ((this.layeredKtx || this.isLabFacility) && !a.avoidsEvacuation && a.z < southGoalZ) {
+    const southGoalZ = this.city.stationPos.z - 12;
+    if (this.layeredKtx && !a.avoidsEvacuation && a.z < southGoalZ) {
       fleeX = a.x + this.rng.range(-18, 18);
       fleeZ = Math.min(halfZ - 8, a.z + 36);
     } else {
@@ -7150,15 +7920,14 @@ export class OutbreakSimulation {
   }
 
   private findNearestAvailableShelter(x: number, z: number, maxDist: number): BuildingData | null {
+    if (this.isLabFacility) return null;
     let best: BuildingData | null = null;
     let bestDist = maxDist;
     const candidates = this.city.getBuildingsNearPos(x, z, this.buildingBuffer, maxDist);
     for (let i = 0; i < candidates.length; i++) {
       const b = candidates[i];
       if (!b.isShelterCapable || b.doorIntegrity <= 0) continue;
-      if (this.isLabFacility) {
-        if (!b.interior || b.id.startsWith('BLD-LAB-AIRLOCK')) continue;
-      } else if (b.shelteredAgentIds.length >= b.shelterCapacity) {
+      if (b.shelteredAgentIds.length >= b.shelterCapacity) {
         continue;
       }
       const d = Math.hypot(b.doorX - x, b.doorZ - z);
@@ -7257,6 +8026,41 @@ export class OutbreakSimulation {
           break;
         }
       }
+    }
+
+    if (this.isLabFacility) {
+      const goalY = targetAgent
+        ? targetAgent.climbY + targetAgent.fallY
+        : (labSurfaceAt(navX, navZ, z.climbY)?.toY ?? z.climbY);
+      const dGoalLab = Math.hypot(navX - z.x, navZ - z.z);
+      const sameSurface =
+        Math.abs(z.climbY - goalY) <= 1.2 &&
+        (() => {
+          const sA = labSurfaceAt(z.x, z.z, z.climbY);
+          const sB = labSurfaceAt(navX, navZ, goalY);
+          return sA && sB && sA.id === sB.id;
+        })();
+      if (!sameSurface || dGoalLab > 3.2) {
+        const previous = this.pursuitGoals.get(z);
+        if (!previous || previous.path !== z.path || Math.hypot(navX - previous.x, navZ - previous.z) > 4.5) {
+          z.path = [];
+          z.pathIndex = 0;
+        }
+        if (z.repathCooldown <= 0 && z.pathIndex >= z.path.length) {
+          const path = this.requestLabPath(z, navX, goalY, navZ, z.role === 'infected');
+          if (path?.length) {
+            z.path = path;
+            z.pathIndex = 0;
+            this.pursuitGoals.set(z, { x: navX, z: navZ, path });
+            z.repathCooldown = 0.85 + (z.id % 5) * 0.06;
+          } else {
+            z.repathCooldown = 0.35 + (z.id % 7) * 0.05;
+          }
+        }
+        if (z.pathIndex < z.path.length && !this.moveAlongPath(z, speed, dt)) return;
+      }
+      this.steerTowards(z, navX, navZ, speed, dt);
+      return;
     }
 
     const dGoal = Math.hypot(navX - z.x, navZ - z.z);
@@ -7411,6 +8215,7 @@ export class OutbreakSimulation {
     a.x += a.vx * dt;
     a.z += a.vz * dt;
     this.constrainKtxMove(a, oldX, oldZ);
+    this.constrainLabMove(a, oldX, oldZ);
     a.rotationY = Math.atan2(dirX, dirZ);
     a.animPhase += speed * dt * 3.2;
   }
@@ -7479,11 +8284,12 @@ export class OutbreakSimulation {
       }
       if (this.layeredKtx ? a.climbY >= KTX_PLATFORM_Y - 0.4 : a.climbY <= 0.2) this.resolveTrainCollisions(a, 0.55);
       this.constrainKtxMove(a, oldX, oldZ);
+      this.constrainLabMove(a, oldX, oldZ);
 
       a.x = Math.max(-boundX, Math.min(boundX, a.x));
       a.z = Math.max(-boundZ, Math.min(boundZ, a.z));
-      if (this.config.mapId === 'bsl4_lab' && this.extractionApc.shutterOpenFraction < 0.72) {
-        a.z = Math.min(a.z, LAB_TUNNEL_GATE_Z - 1.2);
+      if (this.config.mapId === 'bsl4_lab' && a.climbY >= 12.2 && this.extractionApc.shutterOpenFraction < 0.72) {
+        a.x = Math.min(a.x, LAB_TUNNEL_GATE_X - 1.2);
       }
     }
   }
@@ -7647,9 +8453,9 @@ export class OutbreakSimulation {
   // FIRST-PERSON UNARMED SURVIVOR ESCAPE MODE
   // ============================================================================
 
-  private pickDynamicSafeSpawn(): { x: number; z: number; yaw: number; label: string } {
+  private pickDynamicSafeSpawn(): { x: number; y?: number; z: number; yaw: number; label: string } {
     if (this.config.mapId === 'bsl4_lab') {
-      return { x: 0, z: -133, yaw: Math.PI, label: 'Zone 2 • Quarantine Airlock' };
+      return { x: 15.5, y: 4.5, z: 7.0, yaw: Math.PI, label: 'B3 • Medical Overlook' };
     }
     if (this.config.mapId === 'citadel_express') {
       const candidates: Array<{ x: number; z: number; yaw: number; label: string; scenic?: number }> = [
@@ -7716,33 +8522,33 @@ export class OutbreakSimulation {
 
   private computeEscapeWaypoint(px: number, pz: number, height = 0): { x: number; z: number; label: string } {
     if (this.isLabFacility) {
-      const nextLine = pz < LAB_AIRLOCK_ZS[0] + 5.5 ? 1 : pz < LAB_AIRLOCK_ZS[1] + 5.5 ? 2 : pz < LAB_AIRLOCK_ZS[2] + 5.5 ? 3 : 0;
-      if (nextLine > 0) {
-        const prefix = `BLD-LAB-AIRLOCK-${nextLine}`;
-        let bestDoor: InteriorDoorData | null = null;
-        let bestScore = Infinity;
-        for (let di = 0; di < this.interiorDoors.length; di++) {
-          const d = this.interiorDoors[di];
-          if (!d.isAirlock || !d.buildingId.startsWith(prefix) || d.side !== 'N') continue;
-          const chamber = this.city.buildingById.get(d.buildingId);
-          const openBonus = chamber && this.isLabAirlockPassable(chamber) ? 0 : 35;
-          const score = Math.abs(d.x - px) + openBonus;
-          if (score < bestScore) {
-            bestScore = score;
-            bestDoor = d;
-          }
-        }
-        if (bestDoor) {
-          const chamber = this.city.buildingById.get(bestDoor.buildingId);
-          const sealed = chamber && !this.isLabAirlockPassable(chamber);
-          const tag = nextLine === 1 ? 'Airlock Alpha' : nextLine === 2 ? 'Airlock Beta' : 'Airlock Gamma';
-          return {
-            x: bestDoor.x,
-            z: LAB_AIRLOCK_ZS[nextLine - 1] + 6.5,
-            label: `${tag}${sealed ? ' (Sealed — [E] Open)' : ''}`
-          };
-        }
+      if (height < 3.2) {
+        return { x: 16.0, z: 3.0, label: 'B4 → B3 East Maintenance Stairway' };
       }
+      if (height < 6.5) {
+        return { x: 0.0, z: 14.0, label: 'B3 → B2 Skybridge Overpass Ramp' };
+      }
+      if (height < 9.4) {
+        return { x: -20.5, z: -14.0, label: 'B2 → B1 Security Access Ramp' };
+      }
+      if (height < 12.2) {
+        const timedGate = this.interiorDoors.find((d) => d.id === 11);
+        const timerTag =
+          timedGate && (timedGate.openTimer ?? 0) > 0
+            ? ` (Opening ${Math.ceil(timedGate.openTimer!)}s)`
+            : timedGate?.isLocked && !timedGate.isBroken
+            ? ' (18s Blast Gate — [E] Trigger)'
+            : ' (Open — Push East to G0)';
+        return { x: 8.0, z: -21.0, label: `B1 Ops Extraction Gate${timerTag}` };
+      }
+      return {
+        x: this.extractionApc.x,
+        z: this.extractionApc.z,
+        label:
+          this.extractionApc.state === 'BOARDING'
+            ? 'G0 Cavern • Board APC-01!'
+            : 'G0 Cavern • Ignite APC-01 Extraction'
+      };
     }
     let nextWall: DefenseWallData | null = null;
     for (let i = 0; i < this.defenseWalls.length; i++) {
@@ -8116,7 +8922,8 @@ export class OutbreakSimulation {
         for (const agent of this.agents) {
           if (agent.role !== 'police' || agent.isSwat !== (role === 'swat') || !agent.isAlive ||
               agent.isHunter || agent.isIncubating || agent.pinnedById !== null || agent.fallY > 0 || this.wallAssignments.has(agent.id)) continue;
-          const distance = Math.hypot(agent.x - pick.x, agent.z - pick.z);
+          if (this.isLabFacility && Math.abs(agent.climbY - (pick.y ?? 0)) > 1.5) continue;
+          const distance = Math.hypot(agent.x - pick.x, agent.z - pick.z, (agent.climbY - (pick.y ?? 0)) * 3);
           if (distance < closest) {
             player = agent;
             closest = distance;
@@ -8124,10 +8931,14 @@ export class OutbreakSimulation {
         }
       }
       if (player) {
-        spawnLabel = this.city.getDistrictAtPos(player.x, player.z);
+        spawnLabel = this.isLabFacility
+          ? getBsl4DistrictAtPos(player.x, player.z, player.climbY)
+          : this.city.getDistrictAtPos(player.x, player.z);
       } else {
         player = this.createAgent(role === 'civilian' ? 'civilian' : 'police', pick.x, pick.z, role === 'swat');
-        resolveWorldCollisions(player, 0.68, this.city, this.defenseWalls, this.blastGates, 0, this.interiorDoors);
+        player.climbY = pick.y ?? 0;
+        player.onTerminalFloor = player.climbY > 0.05;
+        resolveWorldCollisions(player, 0.68, this.city, this.defenseWalls, this.blastGates, player.climbY, this.interiorDoors);
         this.pushAgent(player);
       }
     }
@@ -8204,6 +9015,8 @@ export class OutbreakSimulation {
       nearExtractionApc: null,
       insideExtractionApc: false,
       nearLabDevice: null,
+      weldProgress: 0,
+      timedGateTimer: 0,
       bossHud: null,
       waypointX: wp.x,
       waypointZ: wp.z,
@@ -8260,7 +9073,7 @@ export class OutbreakSimulation {
     decoyPressed: boolean,
     yaw: number,
     pitch: number,
-    actions?: { fire: boolean; reload: boolean; requestMission: boolean; aim?: boolean; toggleFlashlight?: boolean }
+    actions?: { fire: boolean; reload: boolean; requestMission: boolean; aim?: boolean; toggleFlashlight?: boolean; interactHeld?: boolean }
   ): AgentData | null {
     if (!this.firstPerson.active || this.firstPerson.playerId === null) return null;
     const player = this.getAgentById(this.firstPerson.playerId);
@@ -8325,9 +9138,15 @@ export class OutbreakSimulation {
       fp.nearbyVaultLabel = null;
       fp.wallLadder = null;
       fp.skybridgeLadder = null;
-      player.x = apc.x;
-      player.z = apc.z - 2.6;
-      player.climbY = 1.15;
+      if (this.isLabFacility) {
+        player.x = apc.x - 2.4;
+        player.z = apc.z;
+        player.climbY = (apc.floorY ?? 0) + 1.15;
+      } else {
+        player.x = apc.x;
+        player.z = apc.z - 2.6;
+        player.climbY = 1.15;
+      }
       if (fp.weapon) {
         this.updatePlayerWeapon(player, dt, actions?.fire ?? false, actions?.reload ?? false, Boolean(fp.aiming));
       }
@@ -8426,12 +9245,13 @@ export class OutbreakSimulation {
         }
         if (!this.layeredKtx || player.climbY >= KTX_PLATFORM_Y - 0.4) this.resolveTrainCollisions(player, 0.62);
         this.constrainKtxMove(player, oldX, oldZ);
+        this.constrainLabMove(player, oldX, oldZ);
         const boundX = this.city.cityHalfX + 4;
         const boundZ = this.city.cityHalfZ + 4;
         player.x = Math.max(-boundX, Math.min(boundX, player.x));
         player.z = Math.max(-boundZ, Math.min(boundZ, player.z));
-        if (this.config.mapId === 'bsl4_lab' && this.extractionApc.shutterOpenFraction < 0.72) {
-          player.z = Math.min(player.z, LAB_TUNNEL_GATE_Z - 1.2);
+        if (this.config.mapId === 'bsl4_lab' && player.climbY >= 12.2 && this.extractionApc.shutterOpenFraction < 0.72) {
+          player.x = Math.min(player.x, LAB_TUNNEL_GATE_X - 1.2);
         }
       } else {
         player.vx = 0;
@@ -8448,6 +9268,8 @@ export class OutbreakSimulation {
             ? other.zombieVariant === 'brute'
               ? 2.18
               : 1.88
+            : this.isLabFacility
+            ? 0.68
             : 1.35;
         const dx = other.x - player.x;
         const dz = other.z - player.z;
@@ -8457,7 +9279,13 @@ export class OutbreakSimulation {
           const push = (minGap - dist) / dist;
           other.x += dx * push;
           other.z += dz * push;
+          if (this.isLabFacility && other.role !== 'infected') {
+            const sideSign = other.id % 2 === 0 ? 1 : -1;
+            other.x += (-dz / dist) * 0.45 * sideSign;
+            other.z += (dx / dist) * 0.45 * sideSign;
+          }
           this.constrainKtxMove(other, oldX, oldZ);
+          this.constrainLabMove(other, oldX, oldZ);
         }
       }
       for (let i = 0; player.climbY < 0.6 && i < this.vehicles.length; i++) {
@@ -8502,7 +9330,7 @@ export class OutbreakSimulation {
         let shoved = 0;
         for (let i = 0; i < near.length && shoved < 3; i++) {
           const z = near[i];
-          if (!z.isAlive || z.role !== 'infected' || z.climbY + z.fallY > 1.3) continue;
+          if (!z.isAlive || z.role !== 'infected' || Math.abs(z.climbY + z.fallY - player.climbY) > 1.3) continue;
           const dx = z.x - player.x;
           const dz = z.z - player.z;
           const d = Math.hypot(dx, dz) || 0.01;
@@ -8518,13 +9346,14 @@ export class OutbreakSimulation {
             }
             resolveWorldCollisions(z, 0.55, this.city, this.defenseWalls, this.blastGates, z.climbY, this.interiorDoors);
             this.constrainKtxMove(z, oldX, oldZ);
+            this.constrainLabMove(z, oldX, oldZ);
             shoved++;
           }
         }
         this.pushEffect({
           type: 'door_pound',
           x: player.x + fX * 1.1,
-          y: 1.2,
+          y: player.climbY + 1.2,
           z: player.z + fZ * 1.1,
           age: 0,
           duration: 0.42
@@ -8591,6 +9420,7 @@ export class OutbreakSimulation {
     for (let di = 0; di < this.interiorDoors.length; di++) {
       const door = this.interiorDoors[di];
       if (door.isBroken) continue;
+      if (Math.abs((door.floorY ?? 0) - player.climbY) > 2.2) continue;
       const d = Math.hypot(door.x - player.x, door.z - player.z);
       if (d < bestDoorDist) {
         bestDoorDist = d;
@@ -8669,8 +9499,14 @@ export class OutbreakSimulation {
     this.firstPerson.nearTrainCabinConsole = nearCabinConsole;
 
     let nearApc: 'ignite' | 'warming' | 'board' | null = null;
-    if (this.extractionApc.active && Math.abs(player.climbY) < 1.0 &&
-        Math.hypot(player.x - this.extractionApc.x, player.z - (this.extractionApc.z - 2.8)) <= 5.5) {
+    const apcFloorY = this.extractionApc.floorY ?? 0;
+    const apcInteractX = this.isLabFacility ? this.extractionApc.x - 3.8 : this.extractionApc.x;
+    const apcInteractZ = this.isLabFacility ? this.extractionApc.z : this.extractionApc.z - 2.8;
+    if (
+      this.extractionApc.active &&
+      Math.abs(player.climbY - apcFloorY) < 1.8 &&
+      Math.hypot(player.x - apcInteractX, player.z - apcInteractZ) <= 5.5
+    ) {
       nearApc =
         this.extractionApc.state === 'STANDBY'
           ? 'ignite'
@@ -8683,10 +9519,11 @@ export class OutbreakSimulation {
     this.firstPerson.nearExtractionApc = nearApc;
 
     let nearDevice: NonNullable<FirstPersonState['nearLabDevice']> | null = null;
-    if (this.labDevices.length > 0 && Math.abs(player.climbY) < 1.0) {
+    if (this.labDevices.length > 0) {
       let bestDevDist = 4.2;
       for (let di = 0; di < this.labDevices.length; di++) {
         const dev = this.labDevices[di];
+        if (Math.abs(player.climbY - (dev.floorY ?? 0)) >= 1.8) continue;
         const d = Math.hypot(player.x - dev.x, player.z - dev.z);
         if (d < bestDevDist) {
           bestDevDist = d;
@@ -8695,12 +9532,19 @@ export class OutbreakSimulation {
             kind: dev.kind,
             label: dev.label,
             state: dev.state,
-            cooldown: dev.cooldown
+            cooldown: dev.cooldown,
+            ammoRemaining: dev.ammoRemaining,
+            maxAmmo: dev.maxAmmo
           };
         }
       }
     }
     this.firstPerson.nearLabDevice = nearDevice;
+
+    const activeTimed = this.isLabFacility
+      ? this.interiorDoors.find((d) => d.doorKind === 'timed' && (d.openTimer ?? 0) > 0)
+      : undefined;
+    this.firstPerson.timedGateTimer = activeTimed?.openTimer ?? 0;
 
     const ammoUsed = this.updateAmmoInteraction(player, interactPressed);
     if (interactPressed && !ammoUsed) {
@@ -8761,19 +9605,27 @@ export class OutbreakSimulation {
       } else if (nearDoorId !== null) {
         const door = this.interiorDoors.find((d) => d.id === nearDoorId);
         if (door && !door.isBroken) {
-          door.isLocked = !door.isLocked;
-          door.manualLockUntil = this.simTime + 12;
-          if (this.onSound) this.onSound('gate_slam', door.x, door.z);
-          if (door.isLocked) {
-            resolveWorldCollisions(
-              player,
-              0.68,
-              this.city,
-              this.defenseWalls,
-              this.blastGates,
-              0,
-              this.interiorDoors
-            );
+          if (this.isLabFacility) {
+            if (door.doorKind === 'timed') {
+              this.triggerLabTimedGate();
+            } else if (door.doorKind === 'glass' || !door.isLocked || (actions?.interactHeld === undefined && !door.welded)) {
+              this.toggleLabDoorById(door.id);
+            }
+          } else {
+            door.isLocked = !door.isLocked;
+            door.manualLockUntil = this.simTime + 12;
+            if (this.onSound) this.onSound('gate_slam', door.x, door.z);
+            if (door.isLocked) {
+              resolveWorldCollisions(
+                player,
+                0.68,
+                this.city,
+                this.defenseWalls,
+                this.blastGates,
+                0,
+                this.interiorDoors
+              );
+            }
           }
         }
       } else if (nearGateId !== null) {
@@ -8793,6 +9645,53 @@ export class OutbreakSimulation {
       }
     }
 
+    let activeWeld = 0;
+    if (this.isLabFacility) {
+      for (let di = 0; di < this.interiorDoors.length; di++) {
+        const d = this.interiorDoors[di];
+        if (d.id !== nearDoorId && !d.welded && (d.weldProgress ?? 0) > 0) {
+          d.weldProgress = 0;
+        }
+      }
+      if (nearDoorId !== null && !ammoUsed) {
+        const weldDoor = this.interiorDoors.find((d) => d.id === nearDoorId);
+        if (weldDoor && weldDoor.doorKind === 'pressure' && !weldDoor.isBroken && !weldDoor.welded && weldDoor.isLocked) {
+          if (actions?.interactHeld) {
+            weldDoor.weldProgress = Math.min(1, (weldDoor.weldProgress ?? 0) + dt / 1.45);
+            activeWeld = weldDoor.weldProgress;
+            if (weldDoor.weldProgress >= 0.18) {
+              this.effects.push({
+                type: 'weld_spark',
+                x: weldDoor.x + (Math.random() - 0.5) * 0.45,
+                y: (weldDoor.floorY ?? 0) + 1.35 + (Math.random() - 0.5) * 0.35,
+                z: weldDoor.z + (Math.random() - 0.5) * 0.45,
+                age: 0,
+                duration: 0.32
+              });
+              if (this.simTime >= this.lastLabWeldSound + 0.22) {
+                this.lastLabWeldSound = this.simTime;
+                this.onSound?.('lab_weld', weldDoor.x, weldDoor.z);
+              }
+            }
+            if (weldDoor.weldProgress >= 1) {
+              weldDoor.welded = true;
+              weldDoor.isLocked = true;
+              weldDoor.maxIntegrity = Math.round(weldDoor.maxIntegrity * 1.8);
+              weldDoor.integrity = weldDoor.maxIntegrity;
+              weldDoor.weldProgress = 1;
+              this.triggerAlert(`🔧 WELDED SHUT: ${weldDoor.label} (+80% Integrity)`, 'info');
+            }
+          } else if ((weldDoor.weldProgress ?? 0) > 0) {
+            if (weldDoor.weldProgress! < 0.22 && !interactPressed) {
+              this.toggleLabDoorById(weldDoor.id);
+            }
+            weldDoor.weldProgress = 0;
+          }
+        }
+      }
+    }
+    this.firstPerson.weldProgress = activeWeld;
+
     // Check nearest zombie distance, pursuer count & out-of-combat light recovery
     const nearZ = this.spatial.queryRadius(player.x, player.z, 32, this.neighborBuffer);
     let minZDist = 999;
@@ -8800,7 +9699,7 @@ export class OutbreakSimulation {
     for (let i = 0; i < nearZ.length; i++) {
       const other = nearZ[i];
       if (other.isAlive && other.role === 'infected') {
-        const d = Math.hypot(other.x - player.x, other.z - player.z);
+        const d = Math.hypot(other.x - player.x, other.z - player.z, other.climbY + other.fallY - player.climbY);
         if (d < minZDist) minZDist = d;
         if (other.targetAgentId === player.id) pursuers++;
       }
@@ -8855,21 +9754,24 @@ export class OutbreakSimulation {
   private updateFirstPersonBossHud(player: AgentData): void {
     const tyrant = this.tyrantAgentId !== null ? this.getAgentById(this.tyrantAgentId) : undefined;
     if (tyrant && tyrant.isAlive) {
-      const tDist = Math.hypot(tyrant.x - player.x, tyrant.z - player.z);
-      if (tDist <= 46 || (tyrant.hitFlashTimer ?? 0) > 0) {
+      const tDist = Math.hypot(tyrant.x - player.x, tyrant.z - player.z, tyrant.climbY - player.climbY);
+      if (tDist <= 46 || (tyrant.hitFlashTimer ?? 0) > 0 || (tyrant.bossDownedTimer ?? 0) > 0) {
         this.firstPerson.bossHud = {
           name: tyrant.name,
           hp: Math.max(0, Math.ceil(tyrant.health)),
           maxHp: tyrant.maxHealth,
           phase: tyrant.bossPhase ?? 1,
           state:
-            (tyrant.bossKneelTimer ?? 0) > 0
+            (tyrant.bossDownedTimer ?? 0) > 0
+              ? 'downed'
+              : (tyrant.bossKneelTimer ?? 0) > 0
               ? 'staggered'
               : (tyrant.bossChargeTimer ?? 0) > 0
               ? 'charging'
               : (tyrant.bossPhase ?? 1) === 2
               ? 'enraged'
               : 'stalking',
+          downedRemaining: tyrant.bossDownedTimer ?? 0,
           dist: Math.round(tDist)
         };
         return;
@@ -9301,6 +10203,7 @@ export class OutbreakSimulation {
       }
       for (const infected of nearby) {
         if (!infected.isAlive || infected.role !== 'infected') continue;
+        if (infected.zombieVariant === 'tyrant' && (infected.bossDownedTimer ?? 0) > 0) continue;
         const distance = Math.hypot(infected.x - player.x, infected.z - player.z);
         if (distance > trace.distance + 1.35) continue;
         const isTyrant = infected.zombieVariant === 'tyrant';
@@ -9351,6 +10254,8 @@ export class OutbreakSimulation {
         const falloff = state.id === 'shotgun' ? Math.max(0.35, 1 - trace.distance / 25) : 1;
         const mult = trace.target.zombieVariant === 'tyrant'
           ? (trace.hitHead ? 2.1 : 0.75)
+          : trace.target.zombieVariant === 'armored'
+          ? 1
           : trace.hitHead
           ? (trace.target.zombieVariant === 'brute' ? 1.55 : 1.9)
           : 1;
@@ -9476,7 +10381,8 @@ export class OutbreakSimulation {
       const clear = targetIds.length > 0;
       fp.mission = {
         kind: clear ? 'clear' : 'hold',
-        x: zone.x, y: zone.y, z: zone.z, district: this.city.getDistrictAtPos(zone.x, zone.z),
+        x: zone.x, y: zone.y, z: zone.z,
+        district: this.isLabFacility ? getBsl4DistrictAtPos(zone.x, zone.z, zone.y) : this.city.getDistrictAtPos(zone.x, zone.z),
         remaining: clear ? 2 : 8, hostiles: targetIds.length, totalTargets: targetIds.length,
         targetIds, complete: false
       };
@@ -9518,6 +10424,24 @@ export class OutbreakSimulation {
   }
 
   private findReachableMissionPoint(player: AgentData, focus?: AgentData): { x: number; y: number; z: number } {
+    if (this.isLabFacility) {
+      if (focus && Math.abs(focus.climbY - player.climbY) <= 1.6) {
+        return { x: focus.x, y: focus.climbY, z: focus.z };
+      }
+      const checkpoints = [
+        { x: 16.0, y: 4.5, z: 15.5 },
+        { x: 10.0, y: 4.5, z: 21.0 },
+        { x: -19.5, y: 7.2, z: -4.5 },
+        { x: -5.0, y: 10.2, z: -20.5 },
+        { x: 26.5, y: 13.5, z: -21.0 }
+      ];
+      const next = checkpoints.find(
+        (cp) =>
+          cp.y >= player.climbY - 0.5 &&
+          Math.hypot(cp.x - player.x, cp.z - player.z, (cp.y - player.climbY) * 2) >= 6
+      );
+      return next ?? { x: 26.5, y: 13.5, z: -21.0 };
+    }
     if (this.fpWallDeck) {
       const { minX, maxX } = this.fpWallDeck;
       const forward = -Math.sin(this.firstPerson.yaw);

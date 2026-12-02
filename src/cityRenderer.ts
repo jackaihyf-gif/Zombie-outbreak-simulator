@@ -32,14 +32,20 @@ import {
 } from './types';
 import {
   createInitialLabDevices,
-  LAB_AIRLOCK_ZS,
+  LAB_APC_START_X,
   LAB_APC_START_Z,
+  LAB_APC_Y,
+  LAB_BOXES,
   LAB_CEILING_Y,
   LAB_HALF_X,
   LAB_HALF_Z,
   LAB_REACTOR_CEILING_Y,
-  LAB_TUNNEL_GATE_Z,
-  LAB_TURRET_POSITIONS
+  LAB_SHAFTS,
+  LAB_SHAFT_CEILING_Y,
+  LAB_SURFACES,
+  LAB_TUNNEL_GATE_X,
+  LAB_TURRET_POSITIONS,
+  labSurfaceHeight
 } from './bsl4Lab';
 import { NeonSignLabel, VoxelTextureStudio } from './voxelTextures';
 
@@ -78,9 +84,13 @@ interface InteriorDoorVisual {
   pivotLeft: THREE.Group;
   pivotRight: THREE.Group;
   lockBadge: THREE.Mesh;
+  weldBars?: THREE.Object3D;
+  timedBeaconMat?: THREE.MeshBasicMaterial;
+  doorKind?: InteriorDoorData['doorKind'];
   glassMat?: THREE.MeshBasicMaterial;
   frameMat: THREE.MeshStandardMaterial;
   baseX: number;
+  baseY: number;
   baseZ: number;
   isGlass: boolean;
   lastDamageStage: DoorDamageStage;
@@ -1126,7 +1136,7 @@ export class CityRenderer {
       envMapIntensity: 1.35
     });
     this.groundMesh = new THREE.Mesh(groundGeo, groundMat);
-    this.groundMesh.position.y = -1.0;
+    this.groundMesh.position.y = layout.mapId === 'bsl4_lab' ? -1.25 : -1.0;
     this.groundMesh.receiveShadow = true;
     this.cityGroup.add(this.groundMesh);
 
@@ -1149,34 +1159,10 @@ export class CityRenderer {
     this.cityGroup.add(NorthBorder, SouthBorder, WestBorder, EastBorder);
 
     if (layout.mapId === 'bsl4_lab') {
-      const cyanStripMat = new THREE.MeshBasicMaterial({ color: 0x0ea5e9, transparent: true, opacity: 0.45 });
-      const amberStripMat = new THREE.MeshBasicMaterial({ color: 0xf59e0b, transparent: true, opacity: 0.55 });
-      const greenStripMat = new THREE.MeshBasicMaterial({ color: 0x22c55e, transparent: true, opacity: 0.68 });
-      // Central Cryo & Killzone guide strip (interrupted only inside buildings or cleanly under them)
-      const spineNorth = new THREE.Mesh(new THREE.PlaneGeometry(0.16, 48), cyanStripMat);
-      spineNorth.rotation.x = -Math.PI / 2;
-      spineNorth.position.set(0, 0.02, -92);
-      const twinGeo = new THREE.PlaneGeometry(0.14, 44);
-      const twinL = new THREE.Mesh(twinGeo, cyanStripMat);
-      twinL.rotation.x = -Math.PI / 2;
-      twinL.position.set(-12, 0.02, -40);
-      const twinR = twinL.clone();
-      twinR.position.x = 12;
-      const spineSouth = new THREE.Mesh(new THREE.PlaneGeometry(0.16, 98), amberStripMat);
-      spineSouth.rotation.x = -Math.PI / 2;
-      spineSouth.position.set(0, 0.02, 75);
-      this.cityGroup.add(spineNorth, twinL, twinR, spineSouth);
-
-      const zoneLineGeo = new THREE.PlaneGeometry(layout.cityHalfX * 2 - 36, 0.22);
-      for (const zz of LAB_AIRLOCK_ZS) {
-        const zStrip = new THREE.Mesh(zoneLineGeo, zz > 50 ? greenStripMat : amberStripMat);
-        zStrip.rotation.x = -Math.PI / 2;
-        zStrip.position.set(0, 0.022, zz);
-        this.cityGroup.add(zStrip);
-      }
-      const bayRing = new THREE.Mesh(new THREE.RingGeometry(5.2, 5.7, 32), greenStripMat);
+      const greenStripMat = new THREE.MeshBasicMaterial({ color: 0x22c55e, transparent: true, opacity: 0.72 });
+      const bayRing = new THREE.Mesh(new THREE.RingGeometry(4.2, 4.7, 32), greenStripMat);
       bayRing.rotation.x = -Math.PI / 2;
-      bayRing.position.set(0, 0.025, LAB_APC_START_Z);
+      bayRing.position.set(LAB_APC_START_X, LAB_APC_Y + 0.03, LAB_APC_START_Z);
       this.cityGroup.add(bayRing);
       return;
     }
@@ -4063,30 +4049,46 @@ export class CityRenderer {
     const doorGlassStage0 = this.textureStudio.getDoorGlassTexture(0);
 
     for (const door of doors) {
+      const baseY = (door.floorY ?? 0) + (layout.mapId === 'bsl4_lab' ? 0 : 0.25);
       const grp = new THREE.Group();
-      grp.position.set(door.x, 0.25, door.z);
+      grp.position.set(door.x, baseY, door.z);
       grp.rotation.y = door.side === 'W' || door.side === 'E' ? Math.PI / 2 : 0;
 
-      const doorH = 2.65;
+      const isTimed = door.doorKind === 'timed';
+      const doorH = layout.mapId === 'bsl4_lab' ? 2.8 : 2.65;
+      const wallTop = layout.mapId === 'bsl4_lab' ? LAB_CEILING_Y : 4.0;
       const halfW = door.width * 0.5;
-      const postW = door.isAirlock ? 0.24 : 0.14;
-      const postD = door.isAirlock ? 0.64 : 0.58;
+      const postW = door.isAirlock || door.doorKind ? 0.24 : 0.14;
+      const postD = door.isAirlock || door.doorKind ? 0.62 : 0.58;
       const postL = new THREE.Mesh(new THREE.BoxGeometry(postW, doorH + 0.15, postD), frameMat);
       postL.position.set(-halfW, (doorH + 0.15) * 0.5, 0);
       const postR = new THREE.Mesh(new THREE.BoxGeometry(postW, doorH + 0.15, postD), frameMat);
       postR.position.set(halfW, (doorH + 0.15) * 0.5, 0);
       const transomFill = new THREE.Mesh(
-        new THREE.BoxGeometry(door.width + (door.isAirlock ? 0.34 : 0.18), 4.0 - doorH, postD),
+        new THREE.BoxGeometry(door.width + (door.isAirlock || door.doorKind ? 0.34 : 0.18), Math.max(0.25, wallTop - doorH), postD),
         frameMat
       );
-      transomFill.position.set(0, doorH + (4.0 - doorH) * 0.5, 0);
+      transomFill.position.set(0, doorH + Math.max(0.25, wallTop - doorH) * 0.5, 0);
       grp.add(postL, postR, transomFill);
 
-      if (door.isAirlock) {
-        const airlockColor = door.airlockLine === 1 ? 0xef4444 : door.airlockLine === 2 ? 0xf59e0b : 0x22c55e;
+      let timedBeaconMat: THREE.MeshBasicMaterial | undefined;
+      if (door.isAirlock || door.doorKind) {
+        const barColor =
+          door.doorKind === 'timed'
+            ? 0xfacc15
+            : door.doorKind === 'pressure'
+            ? 0xef4444
+            : door.doorKind === 'glass'
+            ? 0x38bdf8
+            : door.airlockLine === 1
+            ? 0xef4444
+            : door.airlockLine === 2
+            ? 0xf59e0b
+            : 0x22c55e;
+        timedBeaconMat = new THREE.MeshBasicMaterial({ color: barColor, toneMapped: false });
         const bar = new THREE.Mesh(
           new THREE.BoxGeometry(door.width * 0.72, 0.16, postD + 0.08),
-          new THREE.MeshBasicMaterial({ color: airlockColor, toneMapped: false })
+          timedBeaconMat
         );
         bar.position.set(0, doorH + 0.28, 0);
         grp.add(bar);
@@ -4129,16 +4131,18 @@ export class CityRenderer {
         rightBar.position.set(-leafW * 0.5, 1.05, 0);
         pivotRight.add(rightPane, rightBar);
       } else {
-        // Steel doors retain lower solid bulkhead + upper translucent armored vision pane so durability & threats stay visible
+        const leafMat = isTimed
+          ? new THREE.MeshStandardMaterial({ color: 0xca8a04, roughness: 0.45, metalness: 0.55 })
+          : steelLeafMat;
         const lowerH = 1.18;
         const winH = doorH - lowerH - 0.22;
         const winW = Math.max(0.42, leafW - 0.18);
         const buildHalf = (dirSign: 1 | -1, pivot: THREE.Group) => {
-          const lowLeaf = new THREE.Mesh(new THREE.BoxGeometry(leafW, lowerH, 0.1), steelLeafMat);
+          const lowLeaf = new THREE.Mesh(new THREE.BoxGeometry(leafW, lowerH, 0.1), leafMat);
           lowLeaf.position.set(dirSign * leafW * 0.5, lowerH * 0.5, 0);
-          const topRail = new THREE.Mesh(new THREE.BoxGeometry(leafW, 0.22, 0.1), steelLeafMat);
+          const topRail = new THREE.Mesh(new THREE.BoxGeometry(leafW, 0.22, 0.1), leafMat);
           topRail.position.set(dirSign * leafW * 0.5, doorH - 0.14, 0);
-          const outerStile = new THREE.Mesh(new THREE.BoxGeometry(0.11, winH, 0.1), steelLeafMat);
+          const outerStile = new THREE.Mesh(new THREE.BoxGeometry(0.11, winH, 0.1), leafMat);
           outerStile.position.set(dirSign * 0.055, lowerH + winH * 0.5, 0);
           const innerStile = outerStile.clone();
           innerStile.position.x = dirSign * (leafW - 0.055);
@@ -4153,14 +4157,25 @@ export class CityRenderer {
       }
 
       // Default unlocked open swing angle (78 deg)
-      pivotLeft.rotation.y = -1.32;
-      pivotRight.rotation.y = 1.32;
+      pivotLeft.rotation.y = door.isLocked ? 0 : -1.32;
+      pivotRight.rotation.y = door.isLocked ? 0 : 1.32;
 
       const lockBadge = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.3, 0.18), lockMat);
       lockBadge.position.set(0, 1.08, 0);
-      lockBadge.visible = false;
+      lockBadge.visible = door.isLocked;
 
-      grp.add(pivotLeft, pivotRight, lockBadge);
+      const weldBars = new THREE.Group();
+      const weldMat = new THREE.MeshBasicMaterial({ color: 0xf97316, toneMapped: false });
+      const barLen = Math.hypot(door.width * 0.85, doorH * 0.72);
+      const braceA = new THREE.Mesh(new THREE.BoxGeometry(barLen, 0.11, 0.22), weldMat);
+      braceA.position.set(0, doorH * 0.48, 0);
+      braceA.rotation.z = 0.58;
+      const braceB = braceA.clone();
+      braceB.rotation.z = -0.58;
+      weldBars.add(braceA, braceB);
+      weldBars.visible = Boolean(door.welded);
+
+      grp.add(pivotLeft, pivotRight, lockBadge, weldBars);
       this.cityGroup.add(grp);
 
       this.interiorDoorVisuals.set(door.id, {
@@ -4168,9 +4183,13 @@ export class CityRenderer {
         pivotLeft,
         pivotRight,
         lockBadge,
+        weldBars,
+        timedBeaconMat,
+        doorKind: door.doorKind,
         glassMat,
         frameMat,
         baseX: door.x,
+        baseY,
         baseZ: door.z,
         isGlass: door.isGlass,
         lastDamageStage: 0
@@ -4851,9 +4870,11 @@ export class CityRenderer {
 
       const span = sign.gantrySpan ?? sign.width + 2.4;
       const topY = sign.y + sign.height * 0.5 + 0.35;
+      const floorBaseY = layout.mapId === 'bsl4_lab' && sign.y > 3.2 ? Math.max(0, sign.y - 3.2) : 0;
+      const postHeight = Math.max(1.2, topY - floorBaseY);
       for (const side of [-1, 1]) {
-        const post = new THREE.Mesh(new THREE.BoxGeometry(0.42, topY, 0.42), poleMat);
-        post.position.set(side * (span * 0.5), topY * 0.5, 0);
+        const post = new THREE.Mesh(new THREE.BoxGeometry(0.42, postHeight, 0.42), poleMat);
+        post.position.set(side * (span * 0.5), floorBaseY + postHeight * 0.5, 0);
         post.castShadow = true;
         grp.add(post);
       }
@@ -4908,62 +4929,236 @@ export class CityRenderer {
   }
 
   private buildBsl4FacilityVisuals(layout: CityLayout): void {
-    const bunkerMat = new THREE.MeshStandardMaterial({ color: 0x162030, roughness: 0.9, metalness: 0.18 });
-    const bedrockMat = new THREE.MeshStandardMaterial({ color: 0x090e18, roughness: 0.96, metalness: 0.06 });
-    const trimMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.55, metalness: 0.55 });
-    const cutRimMat = new THREE.MeshBasicMaterial({ color: 0x1e293b, transparent: true, opacity: 0.9 });
+    const bunkerMat = new THREE.MeshStandardMaterial({ color: 0x222f42, roughness: 0.85, metalness: 0.2 });
+    const bedrockMat = new THREE.MeshStandardMaterial({ color: 0x0b101b, roughness: 0.96, metalness: 0.06 });
+    const trimMat = new THREE.MeshStandardMaterial({ color: 0x3b495e, roughness: 0.5, metalness: 0.58 });
+    const railMat = new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.42, metalness: 0.65 });
     const concreteCeilingMat = new THREE.MeshStandardMaterial({ color: 0x111826, roughness: 0.92, side: THREE.DoubleSide });
+    const ductMat = new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.5, metalness: 0.6 });
+    const glassWallMat = new THREE.MeshBasicMaterial({
+      color: 0x67e8f9,
+      transparent: true,
+      opacity: 0.26,
+      side: THREE.DoubleSide,
+      depthWrite: false
+    });
 
-    // 1. Massive Subterranean Bedrock Cutaway Surround + Inner Bunker Containment Walls (South tunnel open at x in [-11, 11])
-    const surroundBlocks: Array<[number, number, number, number]> = [
-      [-LAB_HALF_X - 24, 0, 48, LAB_HALF_Z * 2 + 80],
-      [LAB_HALF_X + 24, 0, 48, LAB_HALF_Z * 2 + 80],
-      [0, -LAB_HALF_Z - 22, LAB_HALF_X * 2 + 96, 44],
-      [-55.5, LAB_HALF_Z + 22, 89, 44],
-      [55.5, LAB_HALF_Z + 22, 89, 44]
+    // 1. Subterranean Cutaway Backdrop Rim & G0 East Escape Tunnel Portal
+    const rimSpecs: Array<[number, number, number, number, number]> = [
+      [0, -LAB_HALF_Z - 9, LAB_HALF_X * 2 + 24, 14, 18],
+      [-LAB_HALF_X - 9, 0, 18, 12, LAB_HALF_Z * 2 + 24],
+      [LAB_HALF_X + 10, 6, 20, 6, LAB_HALF_Z * 2 - 4]
     ];
-    for (const [bx, bz, bw, bd] of surroundBlocks) {
-      const rock = new THREE.Mesh(new THREE.BoxGeometry(bw, LAB_CEILING_Y, bd), bedrockMat);
-      rock.position.set(bx, LAB_CEILING_Y * 0.5, bz);
+    for (const [bx, bz, bw, bh, bd] of rimSpecs) {
+      const rock = new THREE.Mesh(new THREE.BoxGeometry(bw, bh, bd), bedrockMat);
+      rock.position.set(bx, bh * 0.5 - 1.0, bz);
       rock.receiveShadow = true;
       this.cityGroup.add(rock);
     }
 
-    const northWall = new THREE.Mesh(new THREE.BoxGeometry(LAB_HALF_X * 2 + 2, LAB_CEILING_Y, 1.6), bunkerMat);
-    northWall.position.set(0, LAB_CEILING_Y * 0.5, -LAB_HALF_Z - 0.6);
-    const westWall = new THREE.Mesh(new THREE.BoxGeometry(1.6, LAB_CEILING_Y, LAB_HALF_Z * 2 + 2), bunkerMat);
-    westWall.position.set(-LAB_HALF_X - 0.6, LAB_CEILING_Y * 0.5, 0);
-    const eastWall = westWall.clone();
-    eastWall.position.x = LAB_HALF_X + 0.6;
-    const cutRimN = new THREE.Mesh(new THREE.BoxGeometry(LAB_HALF_X * 2 + 4, 0.14, 1.8), cutRimMat);
-    cutRimN.position.set(0, LAB_CEILING_Y + 0.07, -LAB_HALF_Z - 0.6);
-    const cutRimW = new THREE.Mesh(new THREE.BoxGeometry(1.8, 0.14, LAB_HALF_Z * 2 + 4), cutRimMat);
-    cutRimW.position.set(-LAB_HALF_X - 0.6, LAB_CEILING_Y + 0.07, 0);
-    const cutRimE = cutRimW.clone();
-    cutRimE.position.x = LAB_HALF_X + 0.6;
+    const tunnelPortalMat = new THREE.MeshBasicMaterial({ color: 0xdbeafe, side: THREE.DoubleSide, toneMapped: false });
+    const exitGlow = new THREE.Mesh(new THREE.PlaneGeometry(7.2, 3.6), tunnelPortalMat);
+    exitGlow.rotation.y = Math.PI * 0.5;
+    exitGlow.position.set(LAB_HALF_X - 0.3, LAB_APC_Y + 1.8, LAB_APC_START_Z);
+    const tunnelLintel = new THREE.Mesh(new THREE.BoxGeometry(1.6, 1.2, 8.4), trimMat);
+    tunnelLintel.position.set(LAB_TUNNEL_GATE_X, LAB_APC_Y + 3.9, LAB_APC_START_Z);
+    this.cityGroup.add(exitGlow, tunnelLintel);
 
-    const tunnelLintel = new THREE.Mesh(new THREE.BoxGeometry(24, 1.8, 2.2), trimMat);
-    tunnelLintel.position.set(0, LAB_CEILING_Y - 0.9, LAB_TUNNEL_GATE_Z);
-    const exitGlow = new THREE.Mesh(
-      new THREE.PlaneGeometry(21.6, LAB_CEILING_Y - 0.6),
-      new THREE.MeshBasicMaterial({ color: 0xdbeafe, side: THREE.DoubleSide, toneMapped: false })
-    );
-    exitGlow.position.set(0, (LAB_CEILING_Y - 0.6) * 0.5, LAB_HALF_Z + 0.4);
-    this.cityGroup.add(northWall, westWall, eastWall, cutRimN, cutRimW, cutRimE, tunnelLintel, exitGlow);
-
-    // 2. Escape Tunnel Motorized Blast Shutter at z = 158
+    // 2. G0 Motorized Tunnel Blast Shutter at x = LAB_TUNNEL_GATE_X (39), y = 13.5
     const shutterMat = new THREE.MeshStandardMaterial({
       map: this.textureStudio.getBlastGateTexture(),
       color: 0xffffff,
       roughness: 0.45,
       metalness: 0.55
     });
-    this.tunnelShutterMesh = new THREE.Mesh(new THREE.BoxGeometry(22.0, LAB_CEILING_Y - 0.8, 0.95), shutterMat);
-    this.tunnelShutterMesh.position.set(0, (LAB_CEILING_Y - 0.8) * 0.5, LAB_TUNNEL_GATE_Z);
+    this.tunnelShutterMesh = new THREE.Mesh(new THREE.BoxGeometry(0.95, 3.7, 7.4), shutterMat);
+    this.tunnelShutterMesh.position.set(LAB_TUNNEL_GATE_X, LAB_APC_Y + 1.85, LAB_APC_START_Z);
     this.tunnelShutterMesh.castShadow = true;
     this.cityGroup.add(this.tunnelShutterMesh);
 
-    // 3. Eight Glowing Bio-Containment Pods (Zone 1 Containment Core)
+    // 3. Multi-Level 360-Degree Spiral Slabs & Sloped Stairs/Ramps + 3.85m Oppressive Ceiling Group
+    const ceilingGrp = new THREE.Group();
+    const floorColors: Record<string, number> = {
+      B4: 0x162231,
+      B3: 0x26394d,
+      B2: 0x333c4f,
+      B1: 0x1e293b,
+      G0: 0x374151
+    };
+    const floorAccent: Record<string, number> = {
+      B4: 0x10b981,
+      B3: 0x38bdf8,
+      B2: 0xf59e0b,
+      B1: 0x60a5fa,
+      G0: 0x22c55e
+    };
+    const slabMats = new Map<string, THREE.MeshStandardMaterial>();
+    for (const f of Object.keys(floorColors)) {
+      slabMats.set(
+        f,
+        new THREE.MeshStandardMaterial({
+          color: floorColors[f],
+          roughness: f === 'B2' ? 0.62 : 0.48,
+          metalness: f === 'B1' || f === 'B4' ? 0.34 : 0.18
+        })
+      );
+    }
+
+    for (const s of LAB_SURFACES) {
+      const w = s.maxX - s.minX;
+      const d = s.maxZ - s.minZ;
+      const cx = (s.minX + s.maxX) * 0.5;
+      const cz = (s.minZ + s.maxZ) * 0.5;
+      const slabMat = slabMats.get(s.floor) ?? trimMat;
+      const accMat = new THREE.MeshBasicMaterial({ color: floorAccent[s.floor] ?? 0x38bdf8 });
+
+      if (s.fromY === s.toY || !s.slopeAxis) {
+        const slab = new THREE.Mesh(new THREE.BoxGeometry(w, 0.34, d), slabMat);
+        slab.position.set(cx, s.fromY - 0.17, cz);
+        slab.receiveShadow = true;
+        slab.castShadow = s.fromY > 0.5;
+        this.cityGroup.add(slab);
+
+        // Floor edge accent strip for instant elevation readability
+        const stripW = Math.min(w, d) > 6 ? 0.16 : 0.12;
+        const rim = new THREE.Mesh(new THREE.BoxGeometry(w + 0.04, 0.08, stripW), accMat);
+        rim.position.set(cx, s.fromY + 0.01, s.minZ + stripW * 0.5);
+        this.cityGroup.add(rim);
+      } else {
+        const dy = s.toY - s.fromY;
+        const span = s.slopeAxis === 'x' ? w : d;
+        const rampLen = Math.hypot(span, dy);
+        const angle = Math.atan2(dy, span);
+        const ramp = new THREE.Mesh(
+          new THREE.BoxGeometry(s.slopeAxis === 'x' ? rampLen : w, 0.32, s.slopeAxis === 'z' ? rampLen : d),
+          slabMat
+        );
+        ramp.position.set(cx, (s.fromY + s.toY) * 0.5 - 0.16, cz);
+        if (s.slopeAxis === 'x') ramp.rotation.z = angle;
+        else ramp.rotation.x = -angle;
+        ramp.receiveShadow = true;
+        ramp.castShadow = true;
+        this.cityGroup.add(ramp);
+
+        // Visual step treads along sloped ascents
+        const steps = 8;
+        for (let st = 0; st < steps; st++) {
+          const frac = (st + 0.5) / steps;
+          const sx = s.slopeAxis === 'x' ? s.minX + frac * span : cx;
+          const sz = s.slopeAxis === 'z' ? s.minZ + frac * span : cz;
+          const sy = labSurfaceHeight(s, sx, sz);
+          const tread = new THREE.Mesh(
+            new THREE.BoxGeometry(s.slopeAxis === 'x' ? span / steps : w - 0.2, 0.12, s.slopeAxis === 'z' ? span / steps : d - 0.2),
+            railMat
+          );
+          tread.position.set(sx, sy + 0.02, sz);
+          this.cityGroup.add(tread);
+        }
+      }
+
+      // Oppressive 3.85m overhead ceiling slabs + ducts (hidden in Commander cutaway, visible in FP)
+      if (s.ceilingY && s.ceilingY < LAB_SHAFT_CEILING_Y) {
+        const cTop = s.ceilingY;
+        const ceilMesh = new THREE.Mesh(new THREE.BoxGeometry(w, 0.26, d), concreteCeilingMat);
+        ceilMesh.position.set(cx, cTop + 0.13, cz);
+        const beam = new THREE.Mesh(new THREE.BoxGeometry(Math.max(1.2, w - 0.4), 0.24, 0.34), trimMat);
+        beam.position.set(cx, cTop - 0.12, cz);
+        const duct = new THREE.Mesh(new THREE.BoxGeometry(Math.min(w * 0.35, 1.1), 0.38, Math.max(1.2, d - 0.8)), ductMat);
+        duct.position.set(cx, cTop - 0.2, cz);
+        const strip = new THREE.Mesh(
+          new THREE.BoxGeometry(Math.min(w * 0.55, 2.4), 0.08, 0.28),
+          new THREE.MeshBasicMaterial({ color: floorAccent[s.floor] ?? 0x38bdf8, toneMapped: false })
+        );
+        strip.position.set(cx, cTop - 0.22, cz);
+        const emergMat = new THREE.MeshBasicMaterial({ color: 0xef4444, toneMapped: false });
+        const emerg = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.16, 0.32), emergMat);
+        emerg.position.set(cx + Math.min(w * 0.25, 1.8), cTop - 0.26, cz);
+        this.labEmergencyLights.push(emergMat);
+        ceilingGrp.add(ceilMesh, beam, duct, strip, emerg);
+      }
+    }
+    const shaftCeil = new THREE.Mesh(new THREE.BoxGeometry(32, 0.4, 32), concreteCeilingMat);
+    shaftCeil.position.set(0, LAB_SHAFT_CEILING_Y + 0.2, 0);
+    ceilingGrp.add(shaftCeil);
+    ceilingGrp.visible = false;
+    this.cityGroup.add(ceilingGrp);
+    this.labCeilingGroup = ceilingGrp;
+
+    // 4. LAB_BOXES: Partition Walls, Translucent Glass Rooms, Shaft Railings & Zoned Lab Furniture
+    const kindColors: Record<string, number> = {
+      wall: 0x263447,
+      cryo_tank: 0x0891b2,
+      med_bed: 0xe2e8f0,
+      lab_bench: 0x64748b,
+      bunk: 0x7c5840,
+      locker: 0x475569,
+      table: 0x8b6f4e,
+      server_rack: 0x0f172a,
+      weapon_rack: 0x334155,
+      console: 0x1e3a5f,
+      booth: 0x1e293b,
+      rock: 0x1e2430
+    };
+    const boxMats = new Map<number, THREE.MeshStandardMaterial>();
+    const getBoxMat = (hex: number) => {
+      let m = boxMats.get(hex);
+      if (!m) {
+        m = new THREE.MeshStandardMaterial({ color: hex, roughness: 0.68, metalness: 0.24 });
+        boxMats.set(hex, m);
+      }
+      return m;
+    };
+    for (const box of LAB_BOXES) {
+      if (box.kind === 'glass_wall') {
+        const gPane = new THREE.Mesh(new THREE.BoxGeometry(box.width, box.height, box.depth), glassWallMat);
+        gPane.position.set(box.x, box.y + box.height * 0.5, box.z);
+        const mullion = new THREE.Mesh(
+          new THREE.BoxGeometry(box.width + 0.04, 0.14, box.depth + 0.04),
+          trimMat
+        );
+        mullion.position.set(box.x, box.y + 0.07, box.z);
+        this.cityGroup.add(gPane, mullion);
+      } else if (box.kind === 'railing') {
+        const railBar = new THREE.Mesh(
+          new THREE.BoxGeometry(Math.max(0.12, box.width), 0.12, Math.max(0.12, box.depth)),
+          railMat
+        );
+        railBar.position.set(box.x, box.y + 1.02, box.z);
+        const midBar = new THREE.Mesh(
+          new THREE.BoxGeometry(Math.max(0.08, box.width), 0.08, Math.max(0.08, box.depth)),
+          trimMat
+        );
+        midBar.position.set(box.x, box.y + 0.52, box.z);
+        this.cityGroup.add(railBar, midBar);
+      } else {
+        const hex = box.color ?? kindColors[box.kind] ?? 0x334155;
+        const mesh = new THREE.Mesh(new THREE.BoxGeometry(box.width, box.height, box.depth), getBoxMat(hex));
+        mesh.position.set(box.x, box.y + box.height * 0.5, box.z);
+        mesh.castShadow = box.height >= 1.2;
+        mesh.receiveShadow = true;
+        this.cityGroup.add(mesh);
+      }
+    }
+
+    // 5. East Maintenance Pipe Shaft (B3 -> B1 Vertical Stalker Route at (22.5, -1.5))
+    for (const sh of LAB_SHAFTS) {
+      const shH = sh.topY - sh.bottomY;
+      const pipeMain = new THREE.Mesh(new THREE.CylinderGeometry(0.75, 0.75, shH + 1.2, 12), trimMat);
+      pipeMain.position.set(sh.x, sh.bottomY + shH * 0.5, sh.z);
+      const collar = new THREE.Mesh(new THREE.TorusGeometry(1.15, 0.12, 6, 16), railMat);
+      collar.rotation.x = Math.PI * 0.5;
+      collar.position.set(sh.x, sh.topY + 0.05, sh.z);
+      const lowCollar = collar.clone();
+      lowCollar.position.y = sh.bottomY + 0.05;
+      this.cityGroup.add(pipeMain, collar, lowCollar);
+      for (let ry = sh.bottomY + 0.6; ry < sh.topY; ry += 0.75) {
+        const rung = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.09, 0.16), railMat);
+        rung.position.set(sh.x, ry, sh.z + 0.78);
+        this.cityGroup.add(rung);
+      }
+    }
+
+    // 6. Eight Bio-Containment Pods in B4 Pit (y = 0)
     const podSteelMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.42, metalness: 0.65 });
     const bioFluidMat = new THREE.MeshBasicMaterial({ color: 0x10b981, transparent: true, opacity: 0.28 });
     const coreSpecimenMat = new THREE.MeshStandardMaterial({ color: 0x064e3b, emissive: 0x059669, emissiveIntensity: 0.65 });
@@ -4979,39 +5174,40 @@ export class CityRenderer {
       const base = new THREE.Mesh(new THREE.CylinderGeometry(1.18, 1.32, 0.72, 14), podSteelMat);
       base.position.y = 0.36;
       const cap = new THREE.Mesh(new THREE.CylinderGeometry(1.26, 1.18, 0.55, 14), podSteelMat);
-      cap.position.y = 4.05;
-      const glass = new THREE.Mesh(new THREE.CylinderGeometry(1.06, 1.06, 3.05, 14, 1, true), podGlassMat);
-      glass.position.y = 2.25;
-      const fluid = new THREE.Mesh(new THREE.CylinderGeometry(0.95, 0.95, 2.95, 12), bioFluidMat);
-      fluid.position.y = 2.22;
-      const core = new THREE.Mesh(new THREE.BoxGeometry(0.68, 1.85, 0.45), coreSpecimenMat);
-      core.position.y = 2.2;
+      cap.position.y = 3.85;
+      const glass = new THREE.Mesh(new THREE.CylinderGeometry(1.06, 1.06, 2.85, 14, 1, true), podGlassMat);
+      glass.position.y = 2.15;
+      const fluid = new THREE.Mesh(new THREE.CylinderGeometry(0.95, 0.95, 2.75, 12), bioFluidMat);
+      fluid.position.y = 2.12;
+      const core = new THREE.Mesh(new THREE.BoxGeometry(0.68, 1.75, 0.45), coreSpecimenMat);
+      core.position.y = 2.1;
       const beaconMat = new THREE.MeshBasicMaterial({ color: 0x34d399, toneMapped: false });
       const beacon = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.45, 0.22, 12), beaconMat);
-      beacon.position.y = 4.42;
+      beacon.position.y = 4.22;
       pGrp.add(base, cap, glass, fluid, core, beacon);
       this.cityGroup.add(pGrp);
       this.labPodVisuals.set(pod.id, { glass, core, beaconMat });
     }
 
-    // 4. Central Reactor Core (Zone 5 Vaulted Atrium up to LAB_REACTOR_CEILING_Y = 8.4m)
+    // 7. Central Reactor Column capped below B2 Skybridge (height = 5.4m)
     if (layout.labReactorCore) {
       const rc = layout.labReactorCore;
+      const coreHeight = 5.4;
       const rGrp = new THREE.Group();
       rGrp.position.set(rc.x, 0, rc.z);
-      const ped = new THREE.Mesh(new THREE.CylinderGeometry(3.0, 3.25, 1.1, 16), trimMat);
-      ped.position.y = 0.55;
-      const topCrown = new THREE.Mesh(new THREE.CylinderGeometry(3.2, 2.9, 1.2, 16), trimMat);
-      topCrown.position.y = LAB_REACTOR_CEILING_Y - 0.6;
+      const ped = new THREE.Mesh(new THREE.CylinderGeometry(2.1, 2.4, 1.0, 16), trimMat);
+      ped.position.y = 0.5;
+      const topCrown = new THREE.Mesh(new THREE.CylinderGeometry(2.3, 2.0, 1.0, 16), trimMat);
+      topCrown.position.y = coreHeight - 0.5;
       const plasma = new THREE.Mesh(
-        new THREE.CylinderGeometry(1.65, 1.65, LAB_REACTOR_CEILING_Y - 2.0, 16),
+        new THREE.CylinderGeometry(1.3, 1.3, coreHeight - 1.5, 16),
         new THREE.MeshBasicMaterial({ color: 0x22d3ee, transparent: true, opacity: 0.72, toneMapped: false })
       );
-      plasma.position.y = LAB_REACTOR_CEILING_Y * 0.5;
+      plasma.position.y = coreHeight * 0.5;
       rGrp.add(ped, topCrown, plasma);
-      for (const ry of [2.6, 5.4]) {
+      for (const ry of [1.8, 3.3, 4.7]) {
         const ring = new THREE.Mesh(
-          new THREE.TorusGeometry(2.35, 0.14, 8, 24),
+          new THREE.TorusGeometry(1.95, 0.14, 8, 24),
           new THREE.MeshBasicMaterial({ color: 0x38bdf8, toneMapped: false })
         );
         ring.rotation.x = Math.PI * 0.42;
@@ -5022,9 +5218,10 @@ export class CityRenderer {
       this.cityGroup.add(rGrp);
     }
 
-    // 5. APC-01 Heavy Armored Extraction Vehicle (Zone 8 Garage)
+    // 8. APC-01 Heavy Armored Extraction Vehicle on G0 (facing East +X toward Exit Tunnel)
     const apcGrp = new THREE.Group();
-    apcGrp.position.set(0, 0, LAB_APC_START_Z);
+    apcGrp.position.set(LAB_APC_START_X, LAB_APC_Y, LAB_APC_START_Z);
+    apcGrp.rotation.y = Math.PI * 0.5;
     const apcArmorMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.52, metalness: 0.48 });
     const apcDarkMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.65, metalness: 0.38 });
     const tireMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.92 });
@@ -5045,7 +5242,6 @@ export class CityRenderer {
     const apcBeacon = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.32, 0.28, 12), this.apcBeaconMat);
     apcBeacon.position.set(0, 2.78, 0.4);
 
-    // Twin APC forward headlights + volumetric beam cones
     const headConeGeo = new THREE.ConeGeometry(1.85, 9.5, 12, 1, true);
     headConeGeo.translate(0, -4.75, 0);
     headConeGeo.rotateX(-Math.PI * 0.5);
@@ -5081,81 +5277,17 @@ export class CityRenderer {
     this.cityGroup.add(apcGrp);
     this.extractionApcGroup = apcGrp;
 
-    // 6. Enclosed Subterranean Ceiling Slab (6.2m corridors, 8.4m vaulted Zone 5 Reactor Atrium)
-    const ceilingGrp = new THREE.Group();
-    const northSlabLen = 158;
-    const northSlab = new THREE.Mesh(
-      new THREE.BoxGeometry(LAB_HALF_X * 2 + 4, 0.36, northSlabLen),
-      concreteCeilingMat
-    );
-    northSlab.position.set(0, LAB_CEILING_Y + 0.18, -LAB_HALF_Z + northSlabLen * 0.5);
-    const southSlabLen = 158;
-    const southSlab = new THREE.Mesh(
-      new THREE.BoxGeometry(LAB_HALF_X * 2 + 4, 0.36, southSlabLen),
-      concreteCeilingMat
-    );
-    southSlab.position.set(0, LAB_CEILING_Y + 0.18, LAB_HALF_Z - southSlabLen * 0.5);
-    const reactorSlab = new THREE.Mesh(
-      new THREE.BoxGeometry(LAB_HALF_X * 2 + 4, 0.36, 36),
-      concreteCeilingMat
-    );
-    reactorSlab.position.set(0, LAB_REACTOR_CEILING_Y + 0.18, 0);
-    ceilingGrp.add(northSlab, southSlab, reactorSlab);
-
-    const beamZs: number[] = [];
-    for (let bz = -LAB_HALF_Z + 8; bz <= LAB_HALF_Z - 8; bz += 14) beamZs.push(bz);
-    const girderInst = new THREE.InstancedMesh(new THREE.BoxGeometry(LAB_HALF_X * 2, 0.45, 0.58), trimMat, beamZs.length);
-    const ductMat = new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.5, metalness: 0.6 });
-    const ductLeft = new THREE.Mesh(new THREE.BoxGeometry(1.4, 0.72, LAB_HALF_Z * 2 - 12), ductMat);
-    ductLeft.position.set(-7.5, LAB_CEILING_Y - 0.46, 0);
-    const ductRight = ductLeft.clone();
-    ductRight.position.x = 7.5;
-    const mat4 = new THREE.Matrix4();
-    const stripGeo = new THREE.BoxGeometry(3.8, 0.12, 0.38);
-    for (let bi = 0; bi < beamZs.length; bi++) {
-      const bz = beamZs[bi];
-      const inReactor = Math.abs(bz) < 18;
-      const ceilY = inReactor ? LAB_REACTOR_CEILING_Y : LAB_CEILING_Y;
-      girderInst.setMatrixAt(bi, mat4.makeTranslation(0, ceilY - 0.22, bz));
-      const zoneColor =
-        bz < -129 ? 0x10b981
-        : bz < -64 ? 0x38bdf8
-        : bz < -18 ? 0xe0f2fe
-        : bz < 18 ? 0x22d3ee
-        : bz < 70 ? 0x93c5fd
-        : bz < 108 ? 0xd97706
-        : 0xf8fafc;
-      const stripMat = new THREE.MeshBasicMaterial({ color: zoneColor, toneMapped: false });
-      const stripXs = bz >= -64 && bz < -18 ? [-12, 12] : [-20, 0, 20];
-      for (const lx of stripXs) {
-        const strip = new THREE.Mesh(stripGeo, stripMat);
-        strip.position.set(lx, ceilY - 0.42, bz);
-        ceilingGrp.add(strip);
-      }
-      if (bi % 2 === 0) {
-        const emergMat = new THREE.MeshBasicMaterial({ color: 0xef4444, toneMapped: false });
-        const emerg = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.22, 0.42), emergMat);
-        emerg.position.set(0, ceilY - 0.48, bz + 7);
-        ceilingGrp.add(emerg);
-        this.labEmergencyLights.push(emergMat);
-      }
-    }
-    girderInst.instanceMatrix.needsUpdate = true;
-    ceilingGrp.add(girderInst, ductLeft, ductRight);
-    ceilingGrp.visible = false; // Default cutaway in aerial Commander view; toggled ON in FP
-    this.cityGroup.add(ceilingGrp);
-    this.labCeilingGroup = ceilingGrp;
-
-    // 7. Interactive BSL-4 Facility Devices (Cryo Valve, Turret Terminal + 2 Sentry Turrets, Backup Generator)
+    // 9. Interactive 3D Lab Devices & B1 Sentry Turrets (elevated at dev.floorY / tp.y)
     const devSpecList = createInitialLabDevices();
     for (const dev of devSpecList) {
       const dg = new THREE.Group();
-      dg.position.set(dev.x, 0, dev.z);
+      dg.position.set(dev.x, dev.floorY ?? 0, dev.z);
       const ped = new THREE.Mesh(new THREE.BoxGeometry(1.4, 1.15, 1.1), trimMat);
       ped.position.y = 0.58;
       const consoleTop = new THREE.Mesh(new THREE.BoxGeometry(1.18, 0.34, 0.86), bunkerMat);
       consoleTop.position.set(0, 1.28, 0);
-      const beaconMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8, toneMapped: false });
+      const beaconColor = dev.kind === 'ops_gate_console' ? 0xfacc15 : 0x38bdf8;
+      const beaconMat = new THREE.MeshBasicMaterial({ color: beaconColor, toneMapped: false });
       const beacon = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.22, 0.18), beaconMat);
       beacon.position.set(0, 1.54, 0.28);
       dg.add(ped, consoleTop, beacon);
@@ -5177,11 +5309,11 @@ export class CityRenderer {
     }
     for (const tp of LAB_TURRET_POSITIONS) {
       const tg = new THREE.Group();
-      tg.position.set(tp.x, 0, tp.z);
-      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.48, 2.75, 10), bunkerMat);
-      post.position.y = 1.38;
+      tg.position.set(tp.x, tp.y, tp.z);
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.48, 2.35, 10), bunkerMat);
+      post.position.y = 1.18;
       const head = new THREE.Group();
-      head.position.y = 2.95;
+      head.position.y = 2.55;
       const pod = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.56, 1.15), trimMat);
       const barrelL = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.14, 0.95), bunkerMat);
       barrelL.position.set(-0.22, -0.05, -0.78);
@@ -5412,17 +5544,28 @@ export class CityRenderer {
       const vis = this.interiorDoorVisuals.get(door.id);
       if (!vis) continue;
 
+      if (vis.weldBars) {
+        vis.weldBars.visible = Boolean(door.welded && !door.isBroken);
+      }
+      if (vis.timedBeaconMat && vis.doorKind === 'timed') {
+        if ((door.openTimer ?? 0) > 0) {
+          vis.timedBeaconMat.color.setHex(Math.sin(time * 12) > 0 ? 0xfacc15 : 0xef4444);
+        } else {
+          vis.timedBeaconMat.color.setHex(door.isLocked ? 0xfacc15 : 0x22c55e);
+        }
+      }
+
       if (door.isBroken) {
         vis.pivotLeft.visible = false;
         vis.pivotRight.visible = false;
         vis.lockBadge.visible = false;
-        vis.group.position.set(vis.baseX, 0.25, vis.baseZ);
+        vis.group.position.set(vis.baseX, vis.baseY, vis.baseZ);
       } else if (door.isLocked) {
         vis.pivotLeft.visible = true;
         vis.pivotRight.visible = true;
         vis.pivotLeft.rotation.y = 0;
         vis.pivotRight.rotation.y = 0;
-        vis.lockBadge.visible = true;
+        vis.lockBadge.visible = !door.welded;
 
         const pct = door.integrity / door.maxIntegrity;
         const stage = damageStageFromRatio(pct);
@@ -5433,11 +5576,11 @@ export class CityRenderer {
         if (time - door.lastHitTime < 0.28) {
           vis.group.position.set(
             vis.baseX + Math.sin(time * 52) * 0.04,
-            0.25,
+            vis.baseY,
             vis.baseZ + Math.cos(time * 47) * 0.04
           );
         } else {
-          vis.group.position.set(vis.baseX, 0.25, vis.baseZ);
+          vis.group.position.set(vis.baseX, vis.baseY, vis.baseZ);
         }
 
         if (vis.glassMat && stage !== vis.lastDamageStage) {
@@ -5453,7 +5596,7 @@ export class CityRenderer {
         vis.pivotLeft.rotation.z = 0;
         vis.pivotRight.rotation.z = 0;
         vis.lockBadge.visible = false;
-        vis.group.position.set(vis.baseX, 0.25, vis.baseZ);
+        vis.group.position.set(vis.baseX, vis.baseY, vis.baseZ);
       }
     }
 
@@ -5483,17 +5626,17 @@ export class CityRenderer {
     }
 
     if (isLab) {
-      const inDarkBay = !labPowerRestored && fpCamZ >= 70 && fpCamZ < 108;
-      const inGarage = fpCamZ >= 120;
+      const inDarkBay = !labPowerRestored && fpCamY >= 6.0 && fpCamY < 12.2;
+      const inGarage = fpCamY >= 12.2;
       if (isFirstPerson) {
-        const mult = insideBuildingId ? 0.22 : inDarkBay ? 0.14 : inGarage ? 0.38 : 0.24;
+        const mult = insideBuildingId ? 0.34 : inDarkBay ? 0.30 : inGarage ? 0.48 : 0.40;
         this.ambientLight.intensity = this.baseAmbientIntensity * mult;
         this.hemiLight.intensity = this.baseHemiIntensity * mult;
-        this.sunLight.intensity = this.baseSunIntensity * (inGarage ? 0.22 : 0.12);
+        this.sunLight.intensity = this.baseSunIntensity * (inGarage ? 0.34 : 0.18);
       } else {
-        this.ambientLight.intensity = this.baseAmbientIntensity * (labPowerRestored ? 0.85 : 0.72);
-        this.hemiLight.intensity = this.baseHemiIntensity * (labPowerRestored ? 0.85 : 0.72);
-        this.sunLight.intensity = this.baseSunIntensity * 0.75;
+        this.ambientLight.intensity = this.baseAmbientIntensity * (labPowerRestored ? 0.9 : 0.78);
+        this.hemiLight.intensity = this.baseHemiIntensity * (labPowerRestored ? 0.9 : 0.78);
+        this.sunLight.intensity = this.baseSunIntensity * 0.78;
       }
     } else if (isFirstPerson && (insideTrainCar > 0 || insideBuildingId)) {
       this.ambientLight.intensity = this.baseAmbientIntensity * 0.26;
@@ -5517,14 +5660,23 @@ export class CityRenderer {
       }
       this.trainRedPointLight.intensity = 0;
     } else if (isFirstPerson && isLab) {
-      const inDarkBay = !labPowerRestored && fpCamZ >= 74 && fpCamZ < 116;
-      const inGarage = fpCamZ >= 122;
-      const zoneColor = fpCamZ < -136 ? 0x34d399 : fpCamZ < -58 ? 0x38bdf8 : fpCamZ < 32 ? 0x67e8f9 : inDarkBay ? 0xf59e0b : inGarage ? 0xf8fafc : 0xbae6fd;
+      const inDarkBay = !labPowerRestored && fpCamY >= 6.0 && fpCamY < 12.2;
+      const inGarage = fpCamY >= 12.2;
+      const zoneColor =
+        fpCamY < 2.8
+          ? 0x34d399
+          : fpCamY < 6.0
+          ? 0x38bdf8
+          : fpCamY < 9.0
+          ? 0xf59e0b
+          : fpCamY < 12.2
+          ? 0x93c5fd
+          : 0xf8fafc;
       this.interiorPointLight.color.setHex(zoneColor);
-      this.interiorPointLight.distance = inGarage ? 30 : 22;
-      this.interiorPointLight.position.set(fpCamX, 6.8, fpCamZ);
-      this.interiorPointLight.intensity = inGarage ? 3.2 : inDarkBay ? (gridFlickerTimer > 0 ? 0.35 : 0.95) : 1.75;
-      this.trainRedPointLight.position.set(fpCamX, 6.4, fpCamZ - 8);
+      this.interiorPointLight.distance = inGarage ? 28 : 20;
+      this.interiorPointLight.position.set(fpCamX, fpCamY + 1.8, fpCamZ);
+      this.interiorPointLight.intensity = inGarage ? 3.2 : inDarkBay ? (gridFlickerTimer > 0 ? 0.35 : 0.95) : 1.85;
+      this.trainRedPointLight.position.set(fpCamX, fpCamY + 1.4, fpCamZ - 6);
       this.trainRedPointLight.intensity = Math.sin(time * 6.5) > 0.25 ? 1.8 : 0.25;
     } else if (isFirstPerson && insideTrainCar > 0) {
       this.interiorPointLight.color.setHex(0xffb570);
@@ -5961,7 +6113,8 @@ export class CityRenderer {
       this.labEmergencyLights[li].color.setHex(hot ? 0xff2d20 : 0x450a0a);
     }
     if (this.extractionApcGroup && extractionApc) {
-      this.extractionApcGroup.position.set(extractionApc.x, 0, extractionApc.z);
+      const apcY = extractionApc.floorY ?? 0;
+      this.extractionApcGroup.position.set(extractionApc.x, apcY, extractionApc.z);
       if (this.apcBeaconMat) {
         if (extractionApc.state === 'BOARDING' || extractionApc.state === 'DEPARTING' || extractionApc.state === 'ESCAPED') {
           this.apcBeaconMat.color.setHex(Math.sin(time * 10) > 0 ? 0x4ade80 : 0x16a34a);
@@ -5982,7 +6135,7 @@ export class CityRenderer {
         const frac = extractionApc.shutterOpenFraction;
         const scaleY = Math.max(0.06, 1 - frac * 0.94);
         this.tunnelShutterMesh.scale.y = scaleY;
-        this.tunnelShutterMesh.position.y = 3.2 * scaleY + frac * 6.0;
+        this.tunnelShutterMesh.position.y = LAB_APC_Y + 1.85 * scaleY + frac * 3.5;
         this.tunnelShutterMesh.visible = frac < 0.98;
       }
     }
@@ -6170,18 +6323,33 @@ export class CityRenderer {
           }
         }
       } else if (ev.type === 'door_pound') {
+        const baseY = ev.y ?? 1.35;
         for (let d = 0; d < 4; d++) {
           if (cWood >= 160) break;
           this.writeFxInstance(
             this.fxShatterWoodInst,
             cWood++,
             ev.x + Math.sin(d * 2.1 + ev.age * 14) * (0.25 + t * 0.6),
-            Math.max(0.2, 1.35 + d * 0.12 - t * 0.9),
+            Math.max(0.2, baseY + d * 0.12 - t * 0.9),
             ev.z + Math.cos(d * 1.9 + ev.age * 11) * (0.25 + t * 0.6),
             1,
             1,
             1
           );
+        }
+      } else if (ev.type === 'weld_spark') {
+        const baseY = ev.y ?? 1.3;
+        for (let sp = 0; sp < 6; sp++) {
+          const ang = sp * 1.05 + ev.age * 22;
+          const rad = 0.2 + t * 1.4;
+          const sx = ev.x + Math.cos(ang) * rad;
+          const sy = Math.max(0.1, baseY + Math.sin(sp * 1.7 + t * 6) * 0.45 - t * 1.1);
+          const sz = ev.z + Math.sin(ang) * rad;
+          if (sp % 2 === 0 && cFireY < 420) {
+            this.writeFxInstance(this.fxFireYellowInst, cFireY++, sx, sy, sz, 0.36 * (1 - t), 0.36 * (1 - t), 0.36 * (1 - t));
+          } else if (cEmber < 420) {
+            this.writeFxInstance(this.fxEmberInst, cEmber++, sx, sy, sz, 0.42 * (1 - t), 0.42 * (1 - t), 0.42 * (1 - t));
+          }
         }
       } else if (ev.type === 'report_ring') {
         if (!isFirstPerson) {

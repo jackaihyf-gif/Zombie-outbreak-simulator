@@ -325,6 +325,7 @@ export function resolveWorldCollisions(
       for (let di = 0; di < interiorDoors.length; di++) {
         const door = interiorDoors[di];
         if (door.buildingId !== b.id || !door.isLocked || door.isBroken) continue;
+        if (Math.abs(climbY - (door.floorY ?? 0)) > 2.2) continue;
         if (door.side === 'N' || door.side === 'S') {
           pushOutBox(
             pos,

@@ -1,28 +1,34 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  LAB_AIRLOCK_ZS,
+  findLabPath3D,
+  getBsl4DistrictAtPos,
+  LAB_APC_FAST_WARMUP_SECONDS,
+  LAB_APC_START_X,
   LAB_APC_START_Z,
   LAB_APC_WARMUP_SECONDS,
+  LAB_APC_Y,
   LAB_CEILING_Y,
-  LAB_EXIT_Z,
-  LAB_REACTOR_CEILING_Y,
-  LAB_SOLID_BULKHEADS,
-  LAB_TUNNEL_GATE_Z,
-  getBsl4DistrictAtPos
+  LAB_DOORS,
+  LAB_EXIT_X,
+  LAB_FLOOR_YS,
+  LAB_SHAFTS,
+  LAB_SURFACES,
+  LAB_TUNNEL_GATE_X
 } from '../src/bsl4Lab';
 import { PLAYER_WEAPONS } from '../src/playerLoadouts';
+import { describeRadio } from '../src/policeRadio';
+import { ShotTrace } from '../src/shotTrace';
 import { OutbreakSimulation } from '../src/simulation';
-import { resolveWorldCollisions, segmentIntersectsAABB } from '../src/spatial';
 import type { ScenarioConfig } from '../src/types';
 
-function makeBsl4Config(id: ScenarioConfig['id'] = 'wwz_busan', seed = 'bsl4-unit-test'): ScenarioConfig {
+function makeBsl4Config(id: ScenarioConfig['id'] = 'wwz_busan', seed = 'bsl4-site04'): ScenarioConfig {
   const siege = id === 'breach_siege';
   return {
     id,
     mapId: 'bsl4_lab',
     seed,
-    population: 260,
+    population: 240,
     incubationSeconds: siege ? 2.8 : 2.5,
     initialPolice: siege ? 24 : 22,
     initialInfected: siege ? 32 : 4,
@@ -33,431 +39,294 @@ function makeBsl4Config(id: ScenarioConfig['id'] = 'wwz_busan', seed = 'bsl4-uni
   };
 }
 
-test('BSL-4 Lab: 8 compact zones, bedrock bulkheads, 9 airlocks, 18 airlock doors, 2 catwalks, 8 pods, 7 suites & pod breaches', () => {
+test('BSL-4 Site-04: 5-floor 360° spiral geometry, 12 doors, 3D pathfinding & Stalker East shaft shortcut', () => {
   const sim = new OutbreakSimulation(makeBsl4Config('wwz_busan'));
 
-  const districts = new Set([
-    getBsl4DistrictAtPos(0, -160),
-    getBsl4DistrictAtPos(0, -115),
-    getBsl4DistrictAtPos(0, -80),
-    getBsl4DistrictAtPos(0, -36),
-    getBsl4DistrictAtPos(0, 4),
-    getBsl4DistrictAtPos(0, 52),
-    getBsl4DistrictAtPos(0, 96),
-    getBsl4DistrictAtPos(0, 150)
-  ]);
-  assert.equal(districts.size, 8);
+  const floors = new Set(LAB_SURFACES.map((s) => s.floor));
+  assert.deepEqual([...floors].sort(), ['B1', 'B2', 'B3', 'B4', 'G0']);
+  assert.equal(LAB_CEILING_Y, 3.85);
+  assert.equal(LAB_DOORS.length, 12);
+  assert.equal(sim.interiorDoors.length, 12);
   assert.equal(sim.defenseWalls.length, 0);
   assert.equal(sim.blastGates.length, 0);
-  assert.equal(LAB_AIRLOCK_ZS.length, 3);
-  assert.ok(LAB_SOLID_BULKHEADS.length >= 20, `Expected solid subterranean bulkheads, got ${LAB_SOLID_BULKHEADS.length}`);
-  assert.equal(sim.city.skybridges.length, 2);
-  for (const bridge of sim.city.skybridges) {
-    assert.ok(
-      bridge.deckY + 1.8 < LAB_REACTOR_CEILING_Y,
-      `Expected reactor atrium catwalk clearance under vaulted ceiling: deckY=${bridge.deckY}`
-    );
-  }
+  assert.equal(sim.vehicles.length, 0);
+  assert.equal(sim.evacZones.length, 0);
   assert.equal(sim.labPods.length, 8);
+  assert.equal(sim.labDevices.length, 4);
 
-  const labSuites = sim.city.buildings.filter((b) => Boolean(b.interior) && b.interior!.theme !== 'lab_airlock');
-  assert.equal(labSuites.length, 7);
-  for (const room of labSuites) {
-    const doorCount = room.interior?.doorIds.length ?? 0;
-    assert.ok(doorCount >= 3, `Expected >= 3 doors for ${room.name}, got ${doorCount}`);
-    const probe = { x: room.x, z: room.z };
-    resolveWorldCollisions(probe, 0.55, sim.city, sim.defenseWalls, sim.blastGates, 0, sim.interiorDoors);
-    assert.ok(
-      Math.hypot(probe.x - room.x, probe.z - room.z) < 0.6,
-      `Expected walkable center for ${room.name}, displaced to (${probe.x}, ${probe.z})`
-    );
-  }
+  const districts = new Set([
+    getBsl4DistrictAtPos(0, 0, LAB_FLOOR_YS.B4),
+    getBsl4DistrictAtPos(16, 10, LAB_FLOOR_YS.B3),
+    getBsl4DistrictAtPos(-22, 8, LAB_FLOOR_YS.B2),
+    getBsl4DistrictAtPos(-5, -18, LAB_FLOOR_YS.B1),
+    getBsl4DistrictAtPos(27, -21, LAB_FLOOR_YS.G0)
+  ]);
+  assert.equal(districts.size, 5);
 
-  const airlockRooms = sim.city.buildings.filter((b) => b.interior?.theme === 'lab_airlock');
-  assert.equal(airlockRooms.length, 9);
-  for (const chamber of airlockRooms) {
-    const probe = { x: chamber.x, z: chamber.z };
-    resolveWorldCollisions(probe, 0.55, sim.city, sim.defenseWalls, sim.blastGates, 0, sim.interiorDoors);
-    assert.ok(
-      Math.hypot(probe.x - chamber.x, probe.z - chamber.z) < 0.6,
-      `Expected walkable center for ${chamber.name}, displaced to (${probe.x}, ${probe.z})`
-    );
-  }
-
-  const airlockDoors = sim.interiorDoors.filter((d) => d.isAirlock);
-  assert.equal(airlockDoors.length, 18);
-  assert.equal(new Set(airlockDoors.map((d) => d.airlockLine)).size, 3);
-
-  const securityAgents = sim.agents.filter((a) => a.role === 'police' && a.isAlive);
-  assert.ok(securityAgents.length <= 30, `Expected lean security garrison <= 30, got ${securityAgents.length}`);
-  assert.equal(securityAgents.filter((a) => a.onWallDeck).length, 0, 'Expected zero outdoor wall-top guards underground');
-
-  // Staged containment pod breaches should begin by t = 2.0s
-  for (let i = 0; i < 25; i++) sim.step(0.1);
+  const normalPath = findLabPath3D(0, 0, 0, 27, 13.5, -21, false, sim.interiorDoors, true);
+  assert.ok(normalPath.length >= 8, `Expected multi-floor 3D spiral path B4->G0, got ${normalPath.length} nodes`);
   assert.ok(
-    sim.labPods.some((p) => p.breached),
-    'Expected Sector 0 containment pods to shatter by t = 2.5s'
+    normalPath.some((p) => Math.abs(p.y - LAB_FLOOR_YS.B3) < 0.5) &&
+      normalPath.some((p) => Math.abs(p.y - LAB_FLOOR_YS.B2) < 0.5) &&
+      normalPath.some((p) => Math.abs(p.y - LAB_FLOOR_YS.B1) < 0.5),
+    'Expected spiral path to traverse B3, B2, and B1'
   );
+
+  // Stalker routes directly from B3 East Shaft access (22.5, 4.5, 1.5) to B1 East Shaft Landing (22.5, 10.2, -4)
+  const stalkerPath = findLabPath3D(22.5, 4.5, 1.5, 5.75, 10.2, -14, true, sim.interiorDoors, true);
+  assert.ok(stalkerPath.length > 0 && stalkerPath.length <= 6, `Expected short Stalker vertical shaft path, got ${stalkerPath.length}`);
+
+  const guards = sim.agents.filter((a) => a.role === 'police' && a.isAlive);
+  assert.ok(guards.length >= 16);
+  assert.equal(guards.filter((a) => a.onWallDeck).length, 0);
+
+  // Staged containment pods start breaching by t = 2.5s
+  for (let i = 0; i < 25; i++) sim.step(0.1);
+  assert.ok(sim.labPods.some((p) => p.breached), 'Expected B4 containment pods to breach by t=2.5s');
+
+  // Regression checks: B2 Skybridge corner traversal, upward [M] mission targeting, and underground radio copy
+  const fpTestPlayer = sim.enterFirstPerson('city', 'swat', 'carbine');
+  fpTestPlayer.climbY = LAB_FLOOR_YS.B2;
+  const route = [
+    [0, 8],
+    [0, 0],
+    [-8, 0],
+    [-16, 0]
+  ];
+  for (let i = 0; i < route.length - 1; i++) {
+    const [x1, z1] = route[i];
+    const [x2, z2] = route[i + 1];
+    fpTestPlayer.x = x1;
+    fpTestPlayer.z = z1;
+    for (let step = 1; step <= 20; step++) {
+      const oldX = fpTestPlayer.x;
+      const oldZ = fpTestPlayer.z;
+      fpTestPlayer.x = x1 + ((x2 - x1) * step) / 20;
+      fpTestPlayer.z = z1 + ((z2 - z1) * step) / 20;
+      (sim as any).constrainLabMove(fpTestPlayer, oldX, oldZ);
+    }
+    assert.ok(Math.hypot(fpTestPlayer.x - x2, fpTestPlayer.z - z2) < 0.25, `B2 skybridge blocked near (${x2}, ${z2})`);
+  }
+
+  fpTestPlayer.x = 0;
+  fpTestPlayer.z = 0;
+  fpTestPlayer.climbY = LAB_FLOOR_YS.B2;
+  sim.updateFirstPersonPlayer(0.1, 0, 0, false, false, false, false, 0, 0, {
+    fire: false,
+    reload: false,
+    requestMission: true
+  });
+  assert.ok((sim.firstPerson.mission?.y ?? 0) >= LAB_FLOOR_YS.B2 - 0.5, 'Mission on B2 must point B2 or higher, never B4');
+
+  const labRadio = describeRadio({ call: { kind: 'warning', place: 'B4 • BSL-4 Bio-Containment Core', count: 12 }, time: 10, unit: null }, 'en');
+  assert.ok(labRadio.text.includes('evacuate the corridor') && !labRadio.text.includes('street'));
 });
 
-test('BSL-4 Lab: tight FP SWAT reserve ammo and full APC-01 warmup -> boarding -> tunnel escape sequence', () => {
-  const outdoorSim = new OutbreakSimulation({
-    ...makeBsl4Config('wwz_busan', 'citadel-ammo'),
-    mapId: 'citadel_express'
-  });
-  const outdoorPlayer = outdoorSim.enterFirstPerson('city', 'swat', 'carbine');
-  assert.ok(outdoorPlayer.isPlayerControlled);
-  assert.equal(outdoorSim.firstPerson.weapon?.reserve, PLAYER_WEAPONS.carbine.capacity * 4);
-
-  const sim = new OutbreakSimulation(makeBsl4Config('wwz_busan', 'apc-sequence'));
+test('BSL-4 Site-04: glass bullet passthrough, 1.45s pressure welding & 18s timed extraction gate', () => {
+  const sim = new OutbreakSimulation(makeBsl4Config('wwz_busan', 'bsl4-doors'));
   const player = sim.enterFirstPerson('city', 'swat', 'carbine');
   assert.equal(sim.firstPerson.weapon?.reserve, PLAYER_WEAPONS.carbine.capacity * 2);
-  assert.equal(sim.extractionApc.active, true);
-  assert.equal(sim.extractionApc.state, 'STANDBY');
+  assert.ok(Math.abs(player.climbY - LAB_FLOOR_YS.B3) < 0.3, `Expected FP spawn on B3 (4.5m), got ${player.climbY}`);
 
-  // Position player safely behind APC-01 rear ramp and trigger [E] engine ignition
-  player.climbY = 0;
-  player.onWallDeck = false;
-  player.x = sim.extractionApc.x;
-  player.z = LAB_APC_START_Z - 2.8;
-  player.health = 200;
-  player.maxHealth = 200;
-  player.isIncubating = false;
+  // 1. Bullets pass through locked Glass Door 3, blocked by locked Pressure Door 1
+  const glassDoor = sim.interiorDoors.find((d) => d.id === 3)!;
+  const pressDoor = sim.interiorDoors.find((d) => d.id === 1)!;
+  glassDoor.isLocked = true;
+  pressDoor.isLocked = true;
 
-  sim.updateFirstPersonPlayer(0.1, 0, 0, false, true, false, false, Math.PI, 0);
-  sim.step(0.1);
-  assert.equal(sim.extractionApc.state, 'WARMING_UP');
-  assert.ok(sim.extractionApc.timer <= LAB_APC_WARMUP_SECONDS);
+  const traceGlass = new ShotTrace().reset(glassDoor.x - 2, (glassDoor.floorY ?? 4.5) + 1.4, glassDoor.z, -Math.PI * 0.5, 0, 6);
+  traceGlass.traceCity(sim.city, sim.defenseWalls, sim.blastGates, sim.interiorDoors, []);
+  assert.equal(traceGlass.distance, 6, 'Locked glass door should be transparent to gunfire');
 
-  // Advance halfway (~21s) -> halfway surge triggers & tunnel shutter partially open
-  for (let i = 0; i < 210; i++) {
-    player.health = 200;
-    player.isIncubating = false;
-    sim.updateFirstPersonPlayer(0.1, 0, 0, false, false, false, false, Math.PI, 0);
-    sim.step(0.1);
-  }
-  assert.equal(sim.extractionApc.waveTriggeredHalfway, true);
-  assert.ok(sim.extractionApc.shutterOpenFraction > 0.45 && sim.extractionApc.shutterOpenFraction < 0.9);
+  const tracePress = new ShotTrace().reset(pressDoor.x, (pressDoor.floorY ?? 4.5) + 1.4, pressDoor.z - 2, Math.PI, 0, 6);
+  tracePress.traceCity(sim.city, sim.defenseWalls, sim.blastGates, sim.interiorDoors, []);
+  assert.ok(tracePress.distance < 3.0, `Locked pressure door should stop bullets, hit at ${tracePress.distance}`);
 
-  // Finish remaining warmup (~20s) -> BOARDING state & full shutter opening
-  for (let i = 0; i < 205; i++) {
-    player.health = 200;
-    player.isIncubating = false;
-    sim.updateFirstPersonPlayer(0.1, 0, 0, false, false, false, false, Math.PI, 0);
-    sim.step(0.1);
-  }
-  assert.equal(sim.extractionApc.state, 'BOARDING');
-  assert.equal(sim.extractionApc.shutterOpenFraction, 1);
-
-  // Move player to ramp and press [E] to board APC-01
-  player.x = sim.extractionApc.x;
-  player.z = sim.extractionApc.z - 2.6;
-  sim.updateFirstPersonPlayer(0.1, 0, 0, false, true, false, false, Math.PI, 0);
-  sim.step(0.1);
-  assert.equal(sim.extractionApc.playerAboard, true);
-  assert.equal(sim.firstPerson.insideExtractionApc, true);
-  assert.equal(sim.extractionApc.state, 'DEPARTING');
-
-  // Spawn an infected blocker in the escape tunnel and confirm APC-01 crushes through to ESCAPED
-  const s: any = sim;
-  const tunnelBlocker = s.createAgent('infected', sim.extractionApc.x, LAB_TUNNEL_GATE_Z + 3, false, 'standard');
-  tunnelBlocker.climbY = 0;
-  s.pushAgent(tunnelBlocker);
-
-  for (let i = 0; i < 90 && sim.extractionApc.state !== 'ESCAPED'; i++) {
-    sim.updateFirstPersonPlayer(0.1, 0, 0, false, false, false, false, 0, 0);
-    sim.step(0.1);
-  }
-  assert.equal(tunnelBlocker.isAlive, false, 'Expected departing APC-01 to crush infected in tunnel path');
-  assert.equal(sim.extractionApc.state, 'ESCAPED');
-  assert.ok(sim.extractionApc.z >= LAB_EXIT_Z);
-  assert.equal(sim.firstPerson.outcome, 'ESCAPED');
-});
-
-test('BSL-4 Lab supports Breach Siege for 30s without NaN coordinates or broken wave flow', () => {
-  const sim = new OutbreakSimulation(makeBsl4Config('breach_siege', 'bsl4-siege-30s'));
-  assert.equal(sim.hordeWave, 1);
-  assert.ok(sim.defenseWalls.length === 0);
-
-  for (let i = 0; i < 300; i++) {
-    sim.step(0.1);
-  }
-
-  assert.ok(sim.simTime >= 29.9);
-  for (const agent of sim.agents) {
-    assert.ok(Number.isFinite(agent.x) && Number.isFinite(agent.z), 'Agent coordinate became non-finite');
-    assert.ok(Number.isFinite(agent.vx) && Number.isFinite(agent.vz), 'Agent velocity became non-finite');
-  }
-});
-
-test('BSL-4 Lab: zero civilian traffic, dedicated lab room themes & 3 interactive devices', () => {
-  const sim = new OutbreakSimulation(makeBsl4Config('wwz_busan', 'bsl4-polish-test'));
-  assert.equal(sim.vehicles.length, 0, 'Expected zero civilian street vehicles inside BSL-4 bunker');
-  assert.equal(sim.labDevices.length, 3);
-
-  const interiorRooms = sim.city.buildings.filter((b) => Boolean(b.interior));
-  assert.equal(interiorRooms.length, 16);
-  for (const room of interiorRooms) {
-    assert.ok(
-      room.interior!.theme === 'lab_cryo' ||
-        room.interior!.theme === 'lab_bio' ||
-        room.interior!.theme === 'lab_armory' ||
-        room.interior!.theme === 'lab_airlock',
-      `Unexpected urban theme ${room.interior!.theme} on ${room.name}`
-    );
-  }
-});
-
-test('BSL-4 Lab: Subject-00 TYRANT boss spawn, chest/skull weakpoint 2.1x, stagger kneel, Phase 2 & gate smash', () => {
-  const sim = new OutbreakSimulation(makeBsl4Config('wwz_busan', 'bsl4-tyrant-boss'));
-  const player = sim.enterFirstPerson('city', 'swat', 'carbine');
-
-  for (let i = 0; i < 25; i++) sim.step(0.1);
-  assert.ok(sim.tyrantAgentId !== null, 'Pod 01 should spawn Subject-00 TYRANT by t=2.5s');
-  const tyrant = sim.getAgentById(sim.tyrantAgentId)!;
-  assert.equal(tyrant.zombieVariant, 'tyrant');
-  assert.equal(tyrant.maxHealth, 1600);
-  assert.equal(tyrant.bossPhase, 1);
-
-  // Move Tyrant + player into clear Zone 2 corridor sightline and shoot Tyrant chest bio-heart (y~1.82m)
-  player.climbY = 0;
-  player.onWallDeck = false;
-  player.x = 0;
-  player.z = -104;
+  // 2. Hold [E] 1.45s welds pressure door permanently with 1.8x HP
+  const baseMaxHp = pressDoor.maxIntegrity;
+  player.x = pressDoor.x;
+  player.z = pressDoor.z - 1.4;
+  player.climbY = pressDoor.floorY ?? 4.5;
   player.health = 500;
-  tyrant.x = 0;
-  tyrant.z = -111;
-  tyrant.climbY = 0;
-  tyrant.rotationY = 0; // facing south (+Z) toward player so chest bio-heart points straight at SWAT carbine
-
-  const s: any = sim;
-  s.rebuildAgentSpatialGrid();
-
-  const eyeY = 1.68;
-  const dx = tyrant.x - player.x;
-  const dy = 2.75 - eyeY; // Aim cleanly at Tyrant skull weakpoint (2.45..3.22m)
-  const dz = tyrant.z - player.z;
-  const yaw = Math.atan2(-dx, -dz);
-  const pitch = Math.atan2(dy, Math.hypot(dx, dz));
-
-  const hpBefore = tyrant.health;
-  sim.updateFirstPersonPlayer(0.16, 0, 0, false, false, false, false, yaw, pitch, {
-    fire: true,
-    reload: false,
-    requestMission: false,
-    aim: true
-  });
-  const shotDmg = hpBefore - tyrant.health;
-  assert.ok(shotDmg >= 65, `Expected 2.1x weakpoint damage >= 65, got ${shotDmg}`);
-
-  // Sustain weakpoint fire until 360 stagger threshold triggers kneeling stagger + Phase 2 transition
-  for (let i = 0; i < 20 && (tyrant.bossKneelTimer ?? 0) <= 0; i++) {
-    sim.updateFirstPersonPlayer(0.16, 0, 0, false, false, false, false, yaw, pitch, {
-      fire: true,
+  for (let i = 0; i < 16; i++) {
+    sim.updateFirstPersonPlayer(0.1, 0, 0, false, i === 0, false, false, 0, 0, {
+      fire: false,
       reload: false,
       requestMission: false,
-      aim: true
+      interactHeld: true
     });
   }
-  assert.ok((tyrant.bossKneelTimer ?? 0) > 0, 'Expected >=360 damage to trigger Tyrant stagger kneel');
-  assert.equal(sim.firstPerson.bossHud?.state, 'staggered');
+  assert.equal(pressDoor.welded, true);
+  assert.equal(pressDoor.isLocked, true);
+  assert.equal(pressDoor.maxIntegrity, Math.round(baseMaxHp * 1.8));
+  assert.equal(sim.toggleLabDoorById(pressDoor.id), false, 'Welded pressure door cannot be unlocked');
 
-  tyrant.bossKneelTimer = 0;
-  tyrant.health = tyrant.maxHealth * 0.45;
-  sim.step(0.1);
-  assert.equal(tyrant.bossPhase, 2, 'Expected Tyrant below 50% HP to enter Phase 2');
+  // 3. Timed Door 11 (18s countdown)
+  const timedGate = sim.interiorDoors.find((d) => d.id === 11)!;
+  assert.equal(timedGate.isLocked, true);
+  player.x = timedGate.x - 1.5;
+  player.z = timedGate.z;
+  player.climbY = timedGate.floorY ?? 10.2;
+  sim.updateFirstPersonPlayer(0.1, 0, 0, false, true, false, false, 0, 0);
+  assert.ok((timedGate.openTimer ?? 0) > 17.5);
+  assert.ok((sim.firstPerson.timedGateTimer ?? 0) > 17.5);
 
-  // Verify Tyrant deals heavy DPS against closed Airlock blast-glass door
-  const airlockDoor = sim.interiorDoors.find((d) => d.buildingId === 'BLD-LAB-AIRLOCK-1C' && d.side === 'N')!;
-  airlockDoor.isOpen = false;
-  airlockDoor.openFraction = 0;
-  airlockDoor.breached = false;
-  const dBefore = airlockDoor.integrity;
-  tyrant.x = airlockDoor.x;
-  tyrant.z = airlockDoor.z - 1.5;
-  tyrant.targetAgentId = null;
-  tyrant.perceptionCooldown = 9;
+  for (let i = 0; i < 185; i++) {
+    player.health = 500;
+    sim.step(0.1);
+  }
+  assert.equal(timedGate.isLocked, false, 'Timed gate should auto-unlock when 18s expires');
+  assert.equal(sim.labFloorFront, 'G0', 'Opening Door 11 should trigger G0 fallback');
+
+  // 4. Glass door civilian auto-lock on same floor
+  const s: any = sim;
+  const dormDoor = sim.interiorDoors.find((d) => d.id === 5)!;
+  dormDoor.isLocked = false;
+  dormDoor.isBroken = false;
+  const staff = s.createAgent('civilian', dormDoor.x - 1.8, dormDoor.z, false);
+  staff.climbY = dormDoor.floorY ?? 7.2;
+  staff.perceptionCooldown = 0;
+  s.pushAgent(staff);
+  const intruder = s.createAgent('infected', dormDoor.x + 2.4, dormDoor.z, false, 'standard');
+  intruder.climbY = dormDoor.floorY ?? 7.2;
+  s.pushAgent(intruder);
   s.rebuildAgentSpatialGrid();
-  for (let i = 0; i < 10; i++) sim.step(0.1);
-  assert.ok(
-    dBefore - airlockDoor.integrity >= 35,
-    `Expected Tyrant airlock smash DPS >= 35, lost ${dBefore - airlockDoor.integrity}`
-  );
+  for (let i = 0; i < 12; i++) sim.step(0.1);
+  assert.equal(dormDoor.isLocked, true, 'Staff near glass door should lock it against same-floor infected');
 });
 
-test('BSL-4 Lab: cryo valve slows Zone 3/4 zombies, sentry turrets fire in Zone 6 & generator cuts APC warmup to 25s', () => {
-  const sim = new OutbreakSimulation(makeBsl4Config('wwz_busan', 'bsl4-devices'));
+test('BSL-4 Site-04: Armored resistance/visor, Stalker shaft climb & B4 drop, and Unkillable Knockdown Tyrant', () => {
+  const sim = new OutbreakSimulation(makeBsl4Config('wwz_busan', 'bsl4-specials'));
   const s: any = sim;
   const player = sim.enterFirstPerson('city', 'swat', 'carbine');
-  player.climbY = 0;
-  player.onWallDeck = false;
-  player.health = 500;
+  player.health = 800;
 
-  // 1. Cryo Purge Valve in Zone 3
-  const cryoDev = sim.labDevices.find((d) => d.kind === 'cryo_valve')!;
-  const cryoZ = s.createAgent('infected', 0, -76, false, 'standard');
-  cryoZ.climbY = 0;
-  s.pushAgent(cryoZ);
-  player.x = cryoDev.x;
-  player.z = cryoDev.z;
-  sim.updateFirstPersonPlayer(0.1, 0, 0, false, true, false, false, 0, 0);
-  sim.step(0.1);
-  assert.equal(cryoDev.state, 'active');
-  assert.ok((cryoZ.slowedTimer ?? 0) > 0, 'Expected Cryo Purge to chill nearby Zone 3 infected');
+  // 1. Armored Security Zombie (0.45x body / 1.85x visor)
+  const armored = s.createAgent('infected', 14, 14, false, 'armored');
+  armored.climbY = 4.5;
+  s.pushAgent(armored);
+  const armHp0 = armored.health;
+  s.damageInfected(player, armored, 100, { headshot: false });
+  assert.ok(Math.abs(armHp0 - armored.health - 45) < 1, 'Expected 0.45x body damage against armored');
+  const armHp1 = armored.health;
+  s.damageInfected(player, armored, 100, { headshot: true });
+  assert.ok(Math.abs(armHp1 - armored.health - 185) < 1, 'Expected 1.85x visor crit damage against armored');
 
-  // 2. Security Turret Terminal in Zone 6
+  // 2. Stalker East Shaft climb & mid-pounce B4 drop over central pit
+  const stalker = s.createAgent('infected', LAB_SHAFTS[0].entryX, LAB_SHAFTS[0].entryZ, false, 'stalker');
+  stalker.climbY = 4.5;
+  sim.labFloorFront = 'B1';
+  s.pushAgent(stalker);
+  for (let i = 0; i < 6; i++) sim.step(0.1);
+  assert.equal(stalker.climbingShaftId, 'east-shaft', 'Stalker should climb East Pipe Shaft toward B1');
+
+  stalker.climbingShaftId = null;
+  stalker.x = 0;
+  stalker.z = 0;
+  stalker.climbY = 7.2;
+  stalker.pounceTimer = 0.4;
+  s.damageInfected(player, stalker, 20, { headshot: false });
+  assert.equal(stalker.pounceTimer, 0, 'Shooting mid-pounce Stalker should interrupt pounce');
+  assert.ok(stalker.fallY >= 7.0 && stalker.climbY === 0, 'Stalker interrupted over central shaft should plummet to B4 pit');
+
+  // 3. Unkillable Knockdown-only Tyrant (2200 HP -> 1 HP + 18s downed -> Phase 2 full revive)
+  for (let i = 0; i < 61; i++) sim.step(0.1);
+  assert.ok(sim.tyrantAgentId !== null, 'Pod 01 should spawn Tyrant');
+  const tyrant = sim.getAgentById(sim.tyrantAgentId)!;
+  assert.equal(tyrant.maxHealth, 2200);
+  tyrant.x = 15.5;
+  tyrant.z = 4.5;
+  tyrant.climbY = 4.5;
+
+  // Lethal hit clamps to 1 HP + 18s downed timer instead of dying
+  s.damageInfected(player, tyrant, 5000, { headshot: true });
+  assert.equal(tyrant.isAlive, true, 'Tyrant must remain alive (knockdown-only)');
+  assert.equal(tyrant.health, 1, 'Tyrant should clamp to 1 HP on knockdown');
+  assert.ok((tyrant.bossDownedTimer ?? 0) >= 17.9, 'Expected 18s Tyrant downed duration');
+  s.updateFirstPersonBossHud(player);
+  assert.equal(sim.firstPerson.bossHud?.state, 'downed');
+
+  // Ignores further damage while downed
+  s.damageInfected(player, tyrant, 500, { headshot: true });
+  assert.equal(tyrant.health, 1);
+
+  // Advance 18s -> Tyrant recovers in Phase 2 at full maxHealth
+  for (let i = 0; i < 185; i++) {
+    player.health = 800;
+    sim.step(0.1);
+  }
+  assert.equal(tyrant.bossDownedTimer, 0);
+  assert.equal(tyrant.health, tyrant.maxHealth, 'Recovered Tyrant should restore full maxHealth');
+  assert.equal(tyrant.bossPhase, 2);
+});
+
+test('BSL-4 Site-04: 250-rd turret ammo, generator speedup, B1->G0 APC-01 Eastward escape & 30s Siege stability', () => {
+  const sim = new OutbreakSimulation(makeBsl4Config('wwz_busan', 'bsl4-escape-devices'));
+  const s: any = sim;
+  const player = sim.enterFirstPerson('city', 'swat', 'carbine');
+  player.health = 800;
+
+  // Turret Console finite 250-round ammo
   const turretDev = sim.labDevices.find((d) => d.kind === 'turret_console')!;
-  const turretZ = s.createAgent('infected', 0, 36, false, 'standard');
-  turretZ.climbY = 0;
-  const tBeforeHp = turretZ.health;
-  s.pushAgent(turretZ);
+  assert.equal(turretDev.ammoRemaining, 250);
+  const tZombie = s.createAgent('infected', -13.5, -17.5, false, 'standard');
+  tZombie.climbY = 10.2;
+  tZombie.health = 9999;
+  tZombie.maxHealth = 9999;
+  s.pushAgent(tZombie);
   s.rebuildAgentSpatialGrid();
   player.x = turretDev.x;
   player.z = turretDev.z;
+  player.climbY = turretDev.floorY ?? 10.2;
   sim.updateFirstPersonPlayer(0.1, 0, 0, false, true, false, false, 0, 0);
-  for (let i = 0; i < 5; i++) sim.step(0.1);
+  for (let i = 0; i < 6; i++) sim.step(0.1);
   assert.equal(turretDev.state, 'active');
-  assert.ok(turretZ.health < tBeforeHp, 'Expected Zone 6 sentry turret to fire & damage infected');
+  assert.ok((turretDev.ammoRemaining ?? 250) < 250, 'Expected sentry turret to consume finite rounds');
 
-  // 3. Backup Power Generator in Zone 7 -> cuts APC-01 warmup from 40s to 25s
+  // Backup generator on B2 speeds APC-01 warmup 35s -> 20s
   const genDev = sim.labDevices.find((d) => d.kind === 'backup_generator')!;
   player.x = genDev.x;
   player.z = genDev.z;
+  player.climbY = genDev.floorY ?? 7.2;
   sim.updateFirstPersonPlayer(0.1, 0, 0, false, true, false, false, 0, 0);
-  assert.equal(genDev.state, 'completed');
   assert.equal(sim.labPowerRestored, true);
-  assert.equal(sim.extractionApc.warmupDuration, 25);
-  assert.equal(sim.extractionApc.timer, 25);
-});
+  assert.equal(sim.extractionApc.warmupDuration, LAB_APC_FAST_WARMUP_SECONDS);
+  assert.equal(LAB_APC_WARMUP_SECONDS, 35);
 
-test('BSL-4 Lab AI & Pathfinding: navgraph respects bulkheads/hazards, ceiling clearance, no pyramids, 3D self-locking, garage rally & persona', () => {
-  const sim = new OutbreakSimulation(makeBsl4Config('wwz_busan', 'bsl4-ai-overhaul'));
-  const s: any = sim;
+  // Ignite G0 APC-01, board & drive East out tunnel
+  player.x = LAB_APC_START_X - 3.8;
+  player.z = LAB_APC_START_Z;
+  player.climbY = LAB_APC_Y;
+  sim.updateFirstPersonPlayer(0.1, 0, 0, false, true, false, false, -Math.PI * 0.5, 0);
+  assert.equal(sim.extractionApc.state, 'WARMING_UP');
 
-  // 1. Cross-facility path & navgraph solid-bulkhead + explosive-hazard clearance
-  const fullPath = sim.city.findPath(0, -150, 0, 142, [], [], [], false);
-  assert.ok(fullPath && fullPath.length >= 4, 'Expected valid cross-facility nav path from Sector 0 to Zone 8');
-  for (const node of sim.city.navNodes) {
-    for (const nId of node.neighbors) {
-      const nb = sim.city.navNodes[nId];
-      for (const bh of LAB_SOLID_BULKHEADS) {
-        const hitsBulkhead = segmentIntersectsAABB(
-          node.x,
-          node.z,
-          nb.x,
-          nb.z,
-          bh.x - bh.w * 0.5,
-          bh.x + bh.w * 0.5,
-          bh.z - bh.d * 0.5,
-          bh.z + bh.d * 0.5
-        );
-        assert.equal(hitsBulkhead, false, `Nav edge (${node.x},${node.z})->(${nb.x},${nb.z}) crossed solid bulkhead ${bh.id}`);
-      }
-      for (const haz of sim.city.explosiveHazards) {
-        const cos = haz.cosR ?? Math.cos(haz.rotationY);
-        const sin = haz.sinR ?? Math.sin(haz.rotationY);
-        const ax = node.x - haz.x, az = node.z - haz.z;
-        const bx = nb.x - haz.x, bz = nb.z - haz.z;
-        const hitsHaz = segmentIntersectsAABB(
-          ax * cos - az * sin,
-          ax * sin + az * cos,
-          bx * cos - bz * sin,
-          bx * sin + bz * cos,
-          -haz.width * 0.5,
-          haz.width * 0.5,
-          -haz.depth * 0.5,
-          haz.depth * 0.5
-        );
-        assert.equal(hitsHaz, false, `Nav edge crossed explosive hazard ${haz.label}`);
-      }
-    }
+  for (let i = 0; i < 205; i++) {
+    player.health = 800;
+    sim.updateFirstPersonPlayer(0.1, 0, 0, false, false, false, false, -Math.PI * 0.5, 0);
+    sim.step(0.1);
   }
+  assert.equal(sim.extractionApc.state, 'BOARDING');
+  sim.updateFirstPersonPlayer(0.1, 0, 0, false, true, false, false, -Math.PI * 0.5, 0);
+  assert.equal(sim.extractionApc.state, 'DEPARTING');
 
-  // 2. Ceiling clearance for indoor security/catwalks, automated airlock sealing & zero indoor pyramid climbing
-  const secGuards = sim.agents.filter((a) => a.role === 'police' && a.isAlive);
-  assert.ok(secGuards.length > 0, 'Expected BSL-4 subterranean security garrison');
-  assert.equal(secGuards.filter((a) => a.onWallDeck).length, 0, 'Expected zero wall-top guards in underground lab');
-  for (const g of secGuards) {
-    assert.ok(g.climbY + 1.8 < LAB_CEILING_Y, `Security head clipped ceiling: climbY=${g.climbY}`);
+  const tunnelZmb = s.createAgent('infected', LAB_TUNNEL_GATE_X + 2, LAB_APC_START_Z, false, 'standard');
+  tunnelZmb.climbY = LAB_APC_Y;
+  s.pushAgent(tunnelZmb);
+
+  for (let i = 0; i < 80 && sim.extractionApc.state !== 'ESCAPED'; i++) {
+    sim.updateFirstPersonPlayer(0.1, 0, 0, false, false, false, false, -Math.PI * 0.5, 0);
+    sim.step(0.1);
   }
-  const clumped: any[] = [];
-  for (let i = 0; i < 18; i++) {
-    const zmb = s.createAgent(
-      'infected',
-      -2 + (i % 6) * 0.75,
-      LAB_AIRLOCK_ZS[0] - 8.0 - Math.floor(i / 6) * 0.9,
-      false,
-      'standard'
-    );
-    zmb.climbY = 0;
-    s.pushAgent(zmb);
-    clumped.push(zmb);
-  }
-  for (let i = 0; i < 30; i++) sim.step(0.1);
-  assert.equal(sim.getLabAirlockLineStatus(1), 'SEALED', 'Expected Airlock Alpha to auto-seal when infected approach');
-  for (const zmb of clumped) {
-    assert.equal(zmb.climbY, 0, 'Expected zero indoor zombie pyramid climbing over sealed BSL-4 bulkhead');
-  }
+  assert.equal(tunnelZmb.isAlive, false);
+  assert.equal(sim.extractionApc.state, 'ESCAPED');
+  assert.ok(sim.extractionApc.x >= LAB_EXIT_X);
+  assert.equal(sim.firstPerson.outcome, 'ESCAPED');
 
-  // 3. No premature vanishing at (0, 146) while APC-01 is STANDBY + staged evacuation + boarding when BOARDING
-  assert.equal(sim.evacZones.length, 0, 'Expected zero instant-vanish evacZones on bsl4_lab');
-  const evacBefore = sim.totalEvacuated;
-  const standbySci = s.createAgent('civilian', 0, LAB_APC_START_Z, false);
-  standbySci.avoidsEvacuation = false;
-  s.pushAgent(standbySci);
-  for (let i = 0; i < 20; i++) sim.step(0.1);
-  assert.equal(sim.totalEvacuated, evacBefore, 'Expected civilians not to vanish while APC-01 is STANDBY');
-  assert.ok(sim.civilianEvacuationStage >= 1, 'Expected breached pods to activate staged lab evacuation');
-
-  sim.extractionApc.state = 'BOARDING';
-  sim.extractionApc.shutterOpenFraction = 1;
-  standbySci.x = sim.extractionApc.x;
-  standbySci.z = sim.extractionApc.z - 4.5;
-  for (let i = 0; i < 20; i++) sim.step(0.1);
-  assert.ok(sim.extractionApc.boardedCount > 0, 'Expected garage civilians to board APC-01 once BOARDING');
-
-  // 4. Real 3D interior room refuge & self-locking doors
-  const cryoWest = sim.city.buildings.find((b) => b.id === 'BLD-LAB-CRYO-W')!;
-  const eastDoor = sim.interiorDoors.find((d) => d.buildingId === cryoWest.id && d.side === 'E')!;
-  eastDoor.isLocked = false;
-  eastDoor.isBroken = false;
-  const roomSci = s.createAgent('civilian', eastDoor.x - 1.8, eastDoor.z, false);
-  roomSci.perceptionCooldown = 0;
-  s.pushAgent(roomSci);
-  const doorZombie = s.createAgent('infected', eastDoor.x + 2.5, eastDoor.z, false, 'standard');
-  s.pushAgent(doorZombie);
-  s.rebuildAgentSpatialGrid();
-  for (let i = 0; i < 15; i++) sim.step(0.1);
-  assert.equal(eastDoor.isLocked, true, 'Expected scientist inside 3D lab room to auto-lock door against outside infected');
-  for (const b of sim.city.buildings) {
-    assert.equal(b.shelteredAgentIds.length, 0, 'Expected zero invisible shelteredAgentIds on bsl4_lab');
-  }
-
-  // 5. Siege & fallback direction toward Airlock Beta Killzone then Zone 8 Extraction Garage
-  const siegeSim = new OutbreakSimulation(makeBsl4Config('breach_siege', 'bsl4-siege-zone8'));
-  const ss: any = siegeSim;
-  assert.ok(
-    String(ss.fallbackLabel(null)).includes('Airlock Beta Killzone'),
-    'Expected initial lab fallback label to target Airlock Beta Killzone'
-  );
-  ss.policeFrontZ = 40;
-  assert.ok(
-    String(ss.fallbackLabel(null)).includes('Extraction Garage'),
-    'Expected late lab fallback label to target Extraction Garage'
-  );
-  const breachedZ = ss.createAgent('infected', 0, 122, false, 'standard');
-  breachedZ.perceptionCooldown = 99;
-  breachedZ.awarenessRadius = 0;
-  ss.pushAgent(breachedZ);
-  for (let i = 0; i < 25; i++) siegeSim.step(0.1);
-  assert.ok(breachedZ.z > 120.5, `Expected Zone 8 siege infected to advance south into Garage, got z=${breachedZ.z}`);
-
-  // 6. Lab personnel persona (scientist/tech titles + lab-coat/hazmat palette)
-  const labColors = new Set([0xf1f5f9, 0xe2e8f0, 0xcffafe, 0xdbeafe, 0x99f6e4]);
-  const civs = sim.agents.filter((a) => a.role === 'civilian' && !a.isPlayerControlled);
-  assert.ok(civs.length > 0);
-  for (const c of civs.slice(0, 20)) {
-    assert.ok(/^(Dr\.|Tech|Researcher) /.test(c.name), `Expected lab title for ${c.name}`);
-    assert.ok(labColors.has(c.shirtColor), `Expected lab-coat/hazmat outfit color for ${c.name}`);
+  // 30s Breach Siege smoke check
+  const siegeSim = new OutbreakSimulation(makeBsl4Config('breach_siege', 'bsl4-siege-30s'));
+  for (let i = 0; i < 300; i++) siegeSim.step(0.1);
+  assert.ok(siegeSim.simTime >= 29.9);
+  for (const agent of siegeSim.agents) {
+    assert.ok(Number.isFinite(agent.x) && Number.isFinite(agent.z) && Number.isFinite(agent.climbY));
   }
 });

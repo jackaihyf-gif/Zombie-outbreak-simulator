@@ -8,10 +8,11 @@ import { SoundEngine } from './audio';
 import { CameraController } from './camera';
 import { CityRenderer } from './cityRenderer';
 import { KTX_PLATFORM_Y, KTX_SURFACES } from './ktxTerminal';
+import { LAB_SURFACES } from './bsl4Lab';
 import { WALL_DECK_REAR_TRIM, WALL_DECK_RISE, wallDeckFrontZ, wallDeckSpan } from './perimeter';
 import { DEFAULT_SETTINGS, GameSettings, loadSettings, saveSettings } from './settings';
 import { OutbreakSimulation, SIEGE_WAVE_SIZES } from './simulation';
-import { GraphicsQuality, MapId, PlayerSpawnPoint, PlayerWeapon, ScenarioConfig, ScenarioId } from './types';
+import { GraphicsQuality, InteriorDoorData, MapId, PlayerSpawnPoint, PlayerWeapon, ScenarioConfig, ScenarioId } from './types';
 import { TRAIN_WIDTH } from './trainLayout';
 import { PLAYER_WEAPONS } from './playerLoadouts';
 import { UIController } from './ui';
@@ -327,6 +328,10 @@ class ProjectOutbreakApp {
         this.sound.playLabDevice('turret_console');
       } else if (type === 'lab_generator') {
         this.sound.playLabDevice('backup_generator');
+      } else if (type === 'lab_weld') {
+        this.sound.playLabWeld(x, z, cx, cz, dist);
+      } else if (type === 'stalker_screech') {
+        this.sound.playStalkerScreech(x, z, cx, cz, dist);
       }
     };
 
@@ -338,7 +343,7 @@ class ProjectOutbreakApp {
       this.camController.snapToDesired();
     } else if (this.sim.config.mapId === 'bsl4_lab') {
       this.camController.setAerialAngle(-0.62, 1.02);
-      this.camController.focusOn(0, -12, 225);
+      this.camController.focusOn(0, -2, 108);
       this.camController.snapToDesired();
     } else if (pz) {
       this.camController.focusOn(pz.x * 0.45, pz.z * 0.45, overviewDist);
@@ -478,7 +483,7 @@ class ProjectOutbreakApp {
       this.camController.snapToDesired();
     } else if (cfg.mapId === 'bsl4_lab') {
       this.camController.setAerialAngle(-0.62, 1.02);
-      this.camController.focusOn(0, -12, 225);
+      this.camController.focusOn(0, -2, 108);
       this.camController.snapToDesired();
     } else if (pz && cfg.mapId !== 'twin_bridges') {
       this.camController.focusOn(pz.x * 0.45, pz.z * 0.45, overviewDist);
@@ -732,6 +737,23 @@ class ProjectOutbreakApp {
       const y = wall.height + WALL_DECK_RISE;
       consider(wall.minX, wall.maxX, wallDeckFrontZ(wall), wall.z + wall.thickness / 2 - WALL_DECK_REAR_TRIM, y, y, wall.id);
     }
+    if (this.sim.isLabFacility) {
+      for (const surface of LAB_SURFACES) {
+        if (surface.slopeAxis === 'x') {
+          const slopeX = (surface.toY - surface.fromY) / (surface.maxX - surface.minX);
+          const dy = ray.direction.y - slopeX * ray.direction.x;
+          if (Math.abs(dy) < 1e-6) continue;
+          const t = (surface.fromY + slopeX * (ray.origin.x - surface.minX) - ray.origin.y) / dy;
+          if (t < 0 || t >= distance) continue;
+          const hit = ray.at(t, new THREE.Vector3());
+          if (hit.x < surface.minX || hit.x > surface.maxX || hit.z < surface.minZ || hit.z > surface.maxZ) continue;
+          best = { x: hit.x, z: hit.z, y: surface.fromY + (hit.x - surface.minX) * slopeX };
+          distance = t;
+        } else {
+          consider(surface.minX, surface.maxX, surface.minZ, surface.maxZ, surface.fromY, surface.toY);
+        }
+      }
+    }
     if (this.sim.layeredKtx) {
       for (const surface of KTX_SURFACES) {
         if (surface.id === 'boarding' && this.sim.expressTrain.state !== 'DOCKED') continue;
@@ -764,6 +786,27 @@ class ProjectOutbreakApp {
   private prevFpInteractDown = false;
   private prevFpSpaceDown = false;
   private prevFpDecoyDown = false;
+
+  private findLabDoorUnderRay(): InteriorDoorData | null {
+    if (!this.sim.isLabFacility) return null;
+    const ray = this.raycaster.ray;
+    const pt = new THREE.Vector3();
+    let best: InteriorDoorData | null = null;
+    let bestRayDist = Infinity;
+    for (let i = 0; i < this.sim.interiorDoors.length; i++) {
+      const door = this.sim.interiorDoors[i];
+      if (door.isBroken) continue;
+      pt.set(door.x, (door.floorY ?? 0) + 1.4, door.z);
+      if (ray.distanceSqToPoint(pt) <= 4.5) {
+        const camD = ray.origin.distanceTo(pt);
+        if (camD < bestRayDist) {
+          bestRayDist = camD;
+          best = door;
+        }
+      }
+    }
+    return best;
+  }
 
   private handleViewportHover(clientX: number, clientY: number): void {
     if (this.ui.isPickingSpawn) {
@@ -806,6 +849,23 @@ class ProjectOutbreakApp {
     }
 
     if (this.ui.activeTool === 'inspect') {
+      const labDoor = this.findLabDoorUnderRay();
+      if (labDoor) {
+        const status = labDoor.welded
+          ? this.ui.t('WELDED SHUT', '已焊死')
+          : labDoor.doorKind === 'timed' && (labDoor.openTimer ?? 0) > 0
+          ? this.ui.t(`UNLOCKING IN ${Math.ceil(labDoor.openTimer!)}s`, `开启倒计时 ${Math.ceil(labDoor.openTimer!)} 秒`)
+          : labDoor.isLocked
+          ? labDoor.doorKind === 'timed'
+            ? this.ui.t('SEALED (Click to trigger 18s timer)', '已锁定（点击触发 18 秒开启）')
+            : this.ui.t(`LOCKED HP ${Math.ceil(labDoor.integrity)}/${labDoor.maxIntegrity} (Click to OPEN)`, `已锁 ${Math.ceil(labDoor.integrity)}/${labDoor.maxIntegrity}（点击开启）`)
+          : this.ui.t('OPEN (Click to LOCK)', '开启（点击锁定）');
+        this.hoverTooltipEl.textContent = `🚪 ${labDoor.label} • ${status}`;
+        this.hoverTooltipEl.style.left = `${clientX + 14}px`;
+        this.hoverTooltipEl.style.top = `${clientY + 14}px`;
+        this.hoverTooltipEl.style.display = 'block';
+        return;
+      }
       const gate = this.sim.findGateAtPos(hit.x, hit.z, 8.5);
       if (gate) {
         const stateText = gate.breached
@@ -917,6 +977,12 @@ class ProjectOutbreakApp {
       if (picked) {
         this.sim.selectedAgentId = picked.id;
         this.ui.refreshInspector();
+        return;
+      }
+      const labDoor = this.findLabDoorUnderRay();
+      if (labDoor) {
+        this.sim.toggleLabDoorById(labDoor.id);
+        this.ui.refreshUI();
         return;
       }
       const gate = this.sim.findGateAtPos(hit.x, hit.z, 8.5);
@@ -1069,7 +1135,8 @@ class ProjectOutbreakApp {
               reload: this.camController.consumeKeyPress('r'),
               requestMission: this.camController.consumeKeyPress('m'),
               aim: adsInput,
-              toggleFlashlight
+              toggleFlashlight,
+              interactHeld: eDown
             }
           )
         : this.sim.getAgentById(this.sim.firstPerson.playerId);

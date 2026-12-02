@@ -31,7 +31,7 @@ export function describeRadio({ call, unit }: RadioTransmission, language: GameL
       text = zh ? `${place}有 ${call.count} 名感染者，我们人手不够，请求支援！` : `${place}: ${call.count} infected. We're outnumbered. Requesting backup!`;
       break;
     case 'warning': {
-      const isLabPlace = /^Zone \d/i.test(call.place);
+      const isLabPlace = /^(Zone \d|B[1-4]\b|G0\b)/i.test(call.place);
       if (isLabPlace) {
         text = zh
           ? `${place}的工作人员，立即撤离走廊！附近有 ${call.count} 名感染者！`

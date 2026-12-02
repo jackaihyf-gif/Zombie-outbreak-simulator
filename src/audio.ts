@@ -936,7 +936,67 @@ export class SoundEngine {
     osc.stop(t + 0.2);
   }
 
-  public playLabDevice(kind: 'cryo_valve' | 'turret_console' | 'backup_generator'): void {
+  public playLabWeld(x: number, z: number, camX: number, camZ: number, camDist: number): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const gainVal = this.getSpatialGain(x, z, camX, camZ, Math.min(camDist, 42));
+    if (gainVal <= 0.02) return;
+    const t = ctx.currentTime;
+    const out = this.getBus(ctx, 'sfx');
+
+    const src = ctx.createBufferSource();
+    src.buffer = this.getSharedNoise(ctx);
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(3400, t);
+    bp.Q.setValueAtTime(2.2, t);
+    const nGain = ctx.createGain();
+    nGain.gain.setValueAtTime(0.001, t);
+    nGain.gain.linearRampToValueAtTime(gainVal * 0.24, t + 0.02);
+    nGain.gain.exponentialRampToValueAtTime(0.002, t + 0.2);
+    src.connect(bp).connect(nGain).connect(out);
+    src.start(t);
+    src.stop(t + 0.22);
+
+    const buzz = ctx.createOscillator();
+    const bGain = ctx.createGain();
+    buzz.type = 'sawtooth';
+    buzz.frequency.setValueAtTime(140, t);
+    buzz.frequency.linearRampToValueAtTime(190, t + 0.18);
+    bGain.gain.setValueAtTime(gainVal * 0.09, t);
+    bGain.gain.exponentialRampToValueAtTime(0.002, t + 0.2);
+    buzz.connect(bGain).connect(out);
+    buzz.start(t);
+    buzz.stop(t + 0.21);
+  }
+
+  public playStalkerScreech(x: number, z: number, camX: number, camZ: number, camDist: number): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const gainVal = this.getSpatialGain(x, z, camX, camZ, Math.min(camDist, 48));
+    if (gainVal <= 0.02) return;
+    const t = ctx.currentTime;
+    const out = this.getBus(ctx, 'sfx');
+
+    for (const [f0, f1] of [
+      [1480, 620],
+      [1940, 880]
+    ]) {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(f0, t);
+      osc.frequency.exponentialRampToValueAtTime(f1, t + 0.34);
+      gain.gain.setValueAtTime(0.001, t);
+      gain.gain.linearRampToValueAtTime(gainVal * 0.16, t + 0.03);
+      gain.gain.exponentialRampToValueAtTime(0.002, t + 0.36);
+      osc.connect(gain).connect(out);
+      osc.start(t);
+      osc.stop(t + 0.38);
+    }
+  }
+
+  public playLabDevice(kind: 'cryo_valve' | 'turret_console' | 'backup_generator' | 'ops_gate_console'): void {
     const ctx = this.ensureContext();
     if (!ctx) return;
     const t = ctx.currentTime;
@@ -973,6 +1033,17 @@ export class SoundEngine {
       osc.connect(gain).connect(out);
       osc.start(t);
       osc.stop(t + 0.7);
+    } else if (kind === 'ops_gate_console') {
+      osc.type = 'square';
+      osc.frequency.setValueAtTime(640, t);
+      osc.frequency.setValueAtTime(880, t + 0.14);
+      osc.frequency.setValueAtTime(640, t + 0.28);
+      osc.frequency.setValueAtTime(880, t + 0.42);
+      gain.gain.setValueAtTime(0.18, t);
+      gain.gain.exponentialRampToValueAtTime(0.002, t + 0.56);
+      osc.connect(gain).connect(out);
+      osc.start(t);
+      osc.stop(t + 0.58);
     } else {
       osc.type = 'triangle';
       osc.frequency.setValueAtTime(720, t);

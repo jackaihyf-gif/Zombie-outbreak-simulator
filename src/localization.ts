@@ -57,21 +57,21 @@ const existingLabels: Record<string, string | string[]> = {
     "7×7 路网 · 49 个街区",
     "两道桥头堡防线 · 跨河瓶颈",
     "5×5 高密度街区",
-    "封闭地下气密隔离区 · APC 隧道突围"
+    "5 层 360° 螺旋立体基地 · 焊门与垂直猎手"
   ],
   ".map-card h3": [
     "🧱 城墙与特快列车",
     "🏙️ 超级都市",
     "🌉 跨河双桥",
     "🏟️ 霓虹市中心",
-    "☣️ BSL-4 地下绝密实验室"
+    "☣️ BSL-4 地下绝密基地 Site-04"
   ],
   ".map-card p": [
     "穿过高速公路事故区、市中心运河、砖墙小巷与三道防线，抵达南部 KTX 车站。",
     "摩天楼、体育场广场和工业区组成的大城市，设有两处撤离终点。",
     "河流隔开市中心与南部安全区，两岸建有桥头堡城墙与防爆闸门，支持尸潮破城模式与油罐车陷阱。",
     "高楼间的狭窄街区，恐慌会沿十字路口迅速扩散。",
-    "纯地下封闭式生化综合体：从破裂的 0 号收容舱突围，穿越 3 组气密消毒舱、玻璃观察窄廊、可反锁实验室、挑高反应堆天桥与停电危化区，在地下车库坚守 40 秒乘 APC-01 冲出山体隧道。"
+    "紧致型 5 层 360° 螺旋地下生化基地（Site-04）：从 B4 培养井核心突围，穿过 B3 医疗冷库与玻璃解剖室、B2 悬空天桥与员工宿舍区、B1 安保指挥中枢（焊死重型防爆门并坚守 18 秒延时逃生闸），击倒无法彻底消灭的暴君与竖井偷袭的垂直猎手，最终乘 G0 山体洞库 APC-01 冲出地表！"
   ],
   ".scenario-card .tag": [
     "多道防线 · 尸堆与列车",
@@ -138,7 +138,7 @@ const terms: Record<string, string> = {
   'CITY NORMAL': '城市正常', 'LOCAL INCIDENT': '局部事件', 'ACTIVE OUTBREAK': '感染爆发',
   'CONTAINED': '疫情受控', 'CRITICAL COLLAPSE': '城市濒临沦陷',
   HOLDING: '守住', WITHDRAWN: '已撤防', BREACHED: '失守', CONTESTED: '交战中', 'UNDER SIEGE': '遭围攻',
-  SEALED: '已气密锁死', OPEN: '已开启',
+  SEALED: '已气密锁死', OPEN: '已开启', WELDED: '已永久焊死',
   'South Express Station': '南部特快车站', 'KTX Platform 1': 'KTX 一号站台',
   'Evac Zone': '撤离区', 'Evacuation Zone': '撤离区', 'Antiviral Medkit': '抗病毒急救包',
   'Energy Drink': '能量饮料', 'Emergency Pack': '应急包', 'Store Counter': '商店柜台',
@@ -212,15 +212,33 @@ const terms: Record<string, string> = {
   'Start APC-01 Extraction [E]': '前往车库启动 APC-01 [E]',
   'Hold Garage for APC-01': '在车库坚守等待 APC-01 预热',
   'Board APC-01 Rear Ramp [E]': '从尾门登上 APC-01 [E]',
-  'Subject-00 "TYRANT"': '零号实验体 · 暴君',
+  'Subject-00 "TYRANT"': '零号实验体 · 暴君（不死追踪者）',
   'Cryo Purge Valve': '液氮泄压阀',
   'Security Turret Terminal': '自动机枪塔控制台',
   'Backup Power Generator': '备用应急发电机',
+  'B1 Exit Override Console': 'B1 逃生闸延时控制台',
+  'B4 • BSL-4 Bio-Containment Core': 'B4 · 生物收容核心井',
+  'B3 • Medical & Cryo Wing': 'B3 · 医疗区与深冷实验室',
+  'B3 • Medical & Cryo Research Wing': 'B3 · 医疗区与深冷实验室',
+  'B3 • Glass Autopsy Bypass': 'B3 · 玻璃病理观察旁道',
+  'B3 • East Shaft Access': 'B3 · 东侧维修管井入口',
+  'B3 • Cryo Containment Corridor': 'B3 · 深冷收容通道',
+  'B3 • Medical Overlook': 'B3 · 医疗走廊瞭望点',
+  'B2 • Central Shaft Skybridge': 'B2 · 横跨竖井悬空天桥',
+  'B2 • Staff Cafeteria & Utility': 'B2 · 员工餐厅与动力间',
+  'B2 • Staff Dormitories': 'B2 · 员工宿舍生活区',
+  'B2 • Staff Dormitory Quarters': 'B2 · 宿舍寝室隔间',
+  'B1 • Security HQ & Command Ops': 'B1 · 安保指挥中枢与军械库',
+  'B1 • East Pipe Shaft Landing': 'B1 · 东侧垂直管井出口',
+  'G0 • Surface Cavern Extraction Bay': 'G0 · 山体洞库撤离点（APC-01）',
+  'G0 • East Mountain Extraction Tunnel': 'G0 · 东向山体逃生隧道',
+  'G0 • Surface Tunnel & Extraction Bay': 'G0 · 地表洞库与撤离通道',
   'Lab Corridor': '实验室主走廊',
   'Triggering BIO-ALARM': '正在触发实验室生物警报',
-  'Holding at Extraction Garage (APC-01)': '在撤离车库集结待命（APC-01）',
+  'Holding at Extraction Garage (APC-01)': '在撤离洞库集结待命（APC-01）',
+  'Holding at G0 Cavern Extraction Bay (APC-01)': '在 G0 洞库集结待命（APC-01）',
   'Boarding APC-01': '正在登上 APC-01 装甲车',
-  'Storming the Extraction Garage': '正突入第 8 区撤离车库'
+  'Storming the Extraction Garage': '正突入撤离洞库'
 };
 
 export function translateWorldLabel(label: string): string {
@@ -291,14 +309,20 @@ const gameplayAlerts: Record<string, string> = {
   '🚐 ALL ABOARD APC-01! Punching through the Escape Tunnel!': '🚐 全员登车完毕 · APC-01 正高速冲破撤离隧道！',
   '☠ SUBJECT-00 "TYRANT" BREACHED CONTAINMENT POD 01!': '☠ 零号实验体“暴君”撞破 01 号培养舱逃逸！',
   '⚠ SUBJECT-00 TYRANT ENRAGED — Phase 2 Sprint & Charge Unlocked!': '⚠ 暴君进入二阶段狂暴 · 解锁冲刺与突进！',
-  '❄️ CRYO PURGE ACTIVE: Zone 3/4 corridors chilled — Infected slowed!': '❄️ 液氮泄压启动 · 3/4 区通道降温，感染者大幅减速！',
-  '🔫 SENTRY TURRETS ONLINE (25s): Automated Overwatch covering Zone 6!': '🔫 自动机枪塔已上线（25 秒）· 正在封锁第 6 区走廊！',
-  '⚡ BACKUP POWER RESTORED: Zone 7 illuminated • APC-01 Warmup reduced to 25s!': '⚡ 备用供电已恢复 · 危化区照明开启，APC-01 预热缩短至 25 秒！'
+  '⚡ SUBJECT-00 TYRANT DOWNED FOR 18s — PUSH TO EXTRACTION!': '⚡ 暴君被暂时击倒 18 秒 · 全员立刻向撤离点突围！',
+  '⚠ SUBJECT-00 TYRANT RECOVERED — PHASE 2 RELENTLESS PURSUIT!': '⚠ 零号实验体“暴君”重新起身 · 二阶段不死追踪！',
+  '❄️ CRYO PURGE ACTIVE: Zone 3/4 corridors chilled — Infected slowed!': '❄️ 液氮泄压启动 · B3 走廊低温降温，感染者大幅减速！',
+  '🔫 SENTRY TURRETS ONLINE (25s): Automated Overwatch covering Zone 6!': '🔫 B1 自动机枪塔已上线（250 发备弹）· 正在封锁指挥室走廊！',
+  '⚡ BACKUP POWER RESTORED: Zone 7 illuminated • APC-01 Warmup reduced to 25s!': '⚡ B2 备用供电已恢复 · 宿舍与指挥区照明恢复，APC-01 预热缩短至 20 秒！'
 };
 
 export function translateGameplayAlert(alert: string): string {
   const apcEscaped = alert.match(/^🚐 ESCAPE SUCCESSFUL: APC-01 cleared the BSL-4 tunnel with (\d+) survivors!$/);
   if (apcEscaped) return `🚐 突围成功 · APC-01 携 ${apcEscaped[1]} 名幸存者冲出 BSL-4 地下隧道！`;
+  const welded = alert.match(/^🔧 WELDED SHUT: (.+) \(\+80% Integrity\)$/);
+  if (welded) return `🔧 已永久焊死：${translateWorldLabel(welded[1])}（耐久提升至 180%）`;
+  const labFallback = alert.match(/^📢 SECURITY FALLBACK: Holding ([BG]\d) Choke Points!$/);
+  if (labFallback) return `📢 安保指令：全队正退守 ${labFallback[1]} 咽喉防线！`;
   const climbers = alert.match(/^INFECTED ON LINE (\d+) WALL: Hold the gates!$/);
   if (climbers) return `感染者爬上第 ${climbers[1]} 道城墙 · 继续守住闸门！`;
   const arrival = alert.match(/^KTX ARRIVED: (\d+) safely evacuated\.$/);
@@ -343,6 +367,7 @@ export function translateCommanderOrder(order: string): string {
     .replace('Stand down', '待命')
     .replace('Ordered a strike on a zombie pile', '已下令打击尸堆')
     .replace(/Falling back to Line (\d+)/, '正在撤往第$1道防线')
+    .replace(/Falling back to ([BG]\d)(?: Defense Sector)?/, '正在逐层退守 $1 咽喉防线')
     .replace('Falling back to the KTX forecourt', '正在撤往 KTX 站前广场')
     .replace('Falling back to Airlock Beta Killzone', '正在撤往 Beta 气密闸杀伤走廊')
     .replace('Falling back to the Extraction Garage', '正在撤往撤离车库防线')

@@ -91,6 +91,10 @@ export class AgentRenderer {
   private corpseColor = new THREE.Color(0x827070);
   private flashBodyColor = new THREE.Color(0xff9e9e);
   private flashHeadColor = new THREE.Color(0xffd4d4);
+  private stalkerBodyColor = new THREE.Color(0x524166);
+  private stalkerHeadColor = new THREE.Color(0xc4b8d8);
+  private armoredBodyColor = new THREE.Color(0x3b485b);
+  private armoredHeadColor = new THREE.Color(0x7ee7ff);
   private zeroMatrix = new THREE.Matrix4().makeScale(0, 0, 0);
   private frustum = new THREE.Frustum();
   private projScreenMatrix = new THREE.Matrix4();
@@ -449,10 +453,11 @@ export class AgentRenderer {
   private syncTyrantRig(a: AgentData, simTime: number, isDeadCorpse: boolean): void {
     const rig = this.ensureTyrantRig();
     rig.root.visible = true;
-    const kneeling = !isDeadCorpse && (a.bossKneelTimer ?? 0) > 0;
-    const charging = !isDeadCorpse && (a.bossChargeTimer ?? 0) > 0;
+    const downedBoss = !isDeadCorpse && (a.bossDownedTimer ?? 0) > 0;
+    const kneeling = !isDeadCorpse && !downedBoss && (a.bossKneelTimer ?? 0) > 0;
+    const charging = !isDeadCorpse && !downedBoss && (a.bossChargeTimer ?? 0) > 0;
     const enraged = (a.bossPhase ?? 1) === 2;
-    const attacking = !isDeadCorpse && (a.zombieState === 'ATTACKING' || a.attackCooldown > 0.32);
+    const attacking = !isDeadCorpse && !downedBoss && (a.zombieState === 'ATTACKING' || a.attackCooldown > 0.32);
     const speed = Math.hypot(a.vx, a.vz);
 
     let yOffset = 0;
@@ -474,6 +479,20 @@ export class AgentRenderer {
       rig.root.position.set(a.x, a.climbY - sink, a.z);
       rig.root.rotation.set(-1.46 * ease, a.rotationY, 0.22 * ease);
       rig.heartLight.intensity = 0;
+      return;
+    }
+
+    if (downedBoss) {
+      const pulse = 0.5 + 0.5 * Math.sin(simTime * 5.0);
+      rig.root.position.set(a.x, a.climbY + 0.22, a.z);
+      rig.root.rotation.set(-1.38, a.rotationY, 0.16);
+      rig.bodyPivot.position.y = 1.15;
+      rig.bodyPivot.rotation.set(0.2, 0, Math.sin(simTime * 14) * 0.03);
+      rig.clawArmPivot.rotation.set(-0.35 + Math.sin(simTime * 3.5) * 0.12, 0, -0.15);
+      rig.heartCore.scale.setScalar(0.92 + pulse * 0.16);
+      rig.heartMat.color.setRGB(1.1 + pulse * 0.8, 0.14, 0.08);
+      rig.heartLight.intensity = 1.1 + pulse * 0.8;
+      rig.eyeMat.color.setRGB(0.65 + pulse * 0.5, 0.08, 0.05);
       return;
     }
 
@@ -554,8 +573,10 @@ export class AgentRenderer {
       return 'zombie_normal';
     }
     if (a.role === 'infected') {
-      if (a.zombieVariant === 'brute' || a.zombieVariant === 'tyrant') return 'zombie_brute';
-      if (a.zombieVariant === 'runner') return 'zombie_runner';
+      if (a.zombieVariant === 'brute' || a.zombieVariant === 'tyrant' || a.zombieVariant === 'armored') {
+        return 'zombie_brute';
+      }
+      if (a.zombieVariant === 'runner' || a.zombieVariant === 'stalker') return 'zombie_runner';
       return 'zombie_normal';
     }
     if (a.role === 'police') {
@@ -648,6 +669,10 @@ export class AgentRenderer {
         a.role === 'infected'
           ? a.zombieVariant === 'brute'
             ? 1.46
+            : a.zombieVariant === 'armored'
+            ? 1.14
+            : a.zombieVariant === 'stalker'
+            ? 0.94
             : a.zombieVariant === 'runner'
             ? 0.96
             : 1.02
@@ -658,7 +683,9 @@ export class AgentRenderer {
       const speedSq = a.vx * a.vx + a.vz * a.vz;
       const speed = speedSq > 1e-6 ? Math.sqrt(speedSq) : 0;
       const isConvulsing = a.role === 'civilian' && a.civState === 'CONVULSING';
-      const isClimbing = a.role === 'infected' && a.climbY > 0.25 && !a.onWallDeck && !a.onTerminalFloor;
+      const isClimbing =
+        a.role === 'infected' &&
+        (Boolean(a.climbingShaftId) || (a.climbY > 0.25 && !a.onWallDeck && !a.onTerminalFloor));
 
       let rootYawOffset = 0;
       let rootPitch = 0;
@@ -780,6 +807,23 @@ export class AgentRenderer {
           rArmRoll = -0.35;
           lLegPitch = (1 - rec) * 0.45;
           rLegPitch = -(1 - rec) * 0.35;
+        } else if (a.zombieVariant === 'stalker' && (a.pounceTimer ?? 0) > 0) {
+          rootPitch = 1.05;
+          headPitch = -0.35;
+          lArmPitch = -2.25;
+          rArmPitch = -2.25;
+          lArmRoll = 0.25;
+          rArmRoll = -0.25;
+          lLegPitch = 0.82;
+          rLegPitch = 0.72;
+        } else if (a.zombieVariant === 'stalker' && (a.pounceWindup ?? 0) > 0) {
+          strideBounce = -0.32;
+          rootPitch = 0.85;
+          headPitch = -0.3;
+          lArmPitch = -1.15;
+          rArmPitch = -1.15;
+          lLegPitch = -0.7;
+          rLegPitch = -0.7;
         } else if (isClimbing) {
           const climbCycle = simTime * 15 + a.id * 1.7;
           rootPitch = -0.22;
@@ -1107,6 +1151,12 @@ export class AgentRenderer {
         } else if ((a.hitFlashTimer ?? 0) > 0) {
           headTint = this.flashHeadColor;
           bodyTint = this.flashBodyColor;
+        } else if (a.zombieVariant === 'stalker') {
+          headTint = this.stalkerHeadColor;
+          bodyTint = this.stalkerBodyColor;
+        } else if (a.zombieVariant === 'armored') {
+          headTint = this.armoredHeadColor;
+          bodyTint = this.armoredBodyColor;
         }
         bucket.headInst.setColorAt(slot, headTint);
         bucket.torsoInst.setColorAt(slot, bodyTint);
