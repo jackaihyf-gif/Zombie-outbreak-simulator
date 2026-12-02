@@ -902,8 +902,8 @@ export class OutbreakSimulation {
       { x: 17.0, y: 4.5, z: 5.5, isSwat: false },
       { x: 18.0, y: 4.5, z: 20.5, isSwat: false },
       { x: 8.5, y: 4.5, z: 20.5, isSwat: false },
-      { x: 0.0, y: 7.2, z: 2.5, isSwat: true },
-      { x: -8.0, y: 7.2, z: 0.0, isSwat: true },
+      { x: -16.0, y: 7.2, z: -0.5, isSwat: true },
+      { x: -21.0, y: 7.2, z: -4.5, isSwat: true },
       { x: -16.5, y: 7.2, z: -1.5, isSwat: false },
       { x: -20.5, y: 7.2, z: -7.5, isSwat: false },
       { x: -16.5, y: 7.2, z: 8.5, isSwat: false },
@@ -2242,8 +2242,8 @@ export class OutbreakSimulation {
         { x: 15.0, y: 4.5, z: 12.5 }
       ],
       B2: [
-        { x: 0.0, y: 7.2, z: 2.5 },
-        { x: -8.0, y: 7.2, z: 0.0 },
+        { x: -16.0, y: 7.2, z: -0.5 },
+        { x: -21.0, y: 7.2, z: -4.5 },
         { x: -16.5, y: 7.2, z: -1.5 },
         { x: -20.5, y: 7.2, z: -7.5 }
       ],
@@ -4971,14 +4971,15 @@ export class OutbreakSimulation {
     }
 
     if (this.civilianEvacuationStage === 0 && a.civState !== 'FLEEING' && a.civState !== 'EVACUATING') return false;
-    if (this.civilianEvacuationStage === 1 && a.climbY >= 6.8 && a.civState !== 'FLEEING') return false;
+    if (this.civilianEvacuationStage === 1 && a.climbY >= 6.8 && a.x <= -15.0 && a.civState !== 'FLEEING') return false;
 
     const gate11 = this.interiorDoors.find((d) => d.id === 11);
     const gate12 = this.interiorDoors.find((d) => d.id === 12);
     const g0Passable = (!gate11 || gate11.isBroken || !gate11.isLocked) && (!gate12 || gate12.isBroken || !gate12.isLocked);
-    const gx = g0Passable ? 24.5 : 2.0;
-    const gy = g0Passable ? 13.5 : 10.2;
-    const gz = g0Passable ? -21.0 : -21.0;
+    const stageOneSafeZone = this.civilianEvacuationStage === 1 && a.civState !== 'FLEEING';
+    const gx = stageOneSafeZone ? -17.5 - (a.id % 5) * 1.4 : g0Passable ? 24.5 : 2.0;
+    const gy = stageOneSafeZone ? 7.2 : g0Passable ? 13.5 : 10.2;
+    const gz = stageOneSafeZone ? -3.0 + (a.id % 4) * 3.2 : -21.0;
 
     if (a.repathCooldown <= 0 && a.pathIndex >= a.path.length) {
       const path = this.requestLabPath(a, gx, gy, gz, false);
@@ -4990,7 +4991,11 @@ export class OutbreakSimulation {
         a.repathCooldown = 0.45;
       }
     }
-    a.destinationLabel = g0Passable ? 'Ascending Spiral to G0 Extraction Cavern' : 'Holding at B1 Ops Extraction Gate';
+    a.destinationLabel = stageOneSafeZone
+      ? 'Evacuating to B2 Cafeteria & Dormitories'
+      : g0Passable
+      ? 'Ascending Spiral to G0 Extraction Cavern'
+      : 'Holding at B1 Ops Extraction Gate';
     if (a.pathIndex < a.path.length) {
       this.moveAlongPath(a, a.baseSpeed * 1.3, dt);
     } else {
@@ -8221,7 +8226,7 @@ export class OutbreakSimulation {
   }
 
   private applyCrowdSeparationAndCollisions(dt: number): void {
-    const minSep = 0.78;
+    const minSep = this.isLabFacility ? 0.46 : 0.78;
     const minSepSq = minSep * minSep;
     const boundX = this.city.cityHalfX + 5;
     const boundZ = this.city.cityHalfZ + 5;

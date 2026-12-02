@@ -1202,6 +1202,18 @@ export const LAB_WAYFINDING_SIGNS: WayfindingSignData[] = [
     gantrySpan: 5.6
   },
   {
+    x: 0.0,
+    z: -1.8,
+    y: 10.1,
+    width: 5.0,
+    height: 1.2,
+    rotationY: 0,
+    title: '← TURN WEST: B2 CAFETERIA / B1 OPS',
+    subtitle: 'CROSS SKYBRIDGE LEFT • RESTORE GENERATOR',
+    accentColor: '#f59e0b',
+    gantrySpan: 4.8
+  },
+  {
     x: -16.5,
     z: -4.0,
     y: 10.1,
