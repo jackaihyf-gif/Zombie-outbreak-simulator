@@ -365,7 +365,7 @@ export function resolveWorldCollisions(
       pushOutBox(pos, radius, pod.x - 1.35, pod.x + 1.35, pod.z - 1.35, pod.z + 1.35);
     }
   }
-  if (city.labReactorCore) {
+  if (city.labReactorCore && climbY < 5.6) {
     const rc = city.labReactorCore;
     pushOutBox(pos, radius, rc.x - rc.radius, rc.x + rc.radius, rc.z - rc.radius, rc.z + rc.radius);
   }

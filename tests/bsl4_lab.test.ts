@@ -120,6 +120,12 @@ test('BSL-4 Site-04: 5-floor 360° spiral geometry, 12 doors, 3D pathfinding & S
 
   const labRadio = describeRadio({ call: { kind: 'warning', place: 'B4 • BSL-4 Bio-Containment Core', count: 12 }, time: 10, unit: null }, 'en');
   assert.ok(labRadio.text.includes('evacuate the corridor') && !labRadio.text.includes('street'));
+
+  for (let i = 0; i < 80; i++) sim.step(0.1);
+  const bridgeCrowd = sim.agents.filter(
+    (a) => a.isAlive && a.role === 'civilian' && Math.abs(a.climbY - LAB_FLOOR_YS.B2) < 0.8 && Math.hypot(a.x, a.z) < 2.6
+  );
+  assert.ok(bridgeCrowd.length < 8, `Expected B2 Skybridge junction clear of civilian jam, found ${bridgeCrowd.length}`);
 });
 
 test('BSL-4 Site-04: glass bullet passthrough, 1.45s pressure welding & 18s timed extraction gate', () => {

@@ -174,9 +174,9 @@ export const LAB_SURFACES: readonly LabSurface[] = [
   {
     id: 'b2-bridge-s',
     floor: 'B2',
-    minX: -2.2,
-    maxX: 2.2,
-    minZ: -2.2,
+    minX: -2.5,
+    maxX: 2.5,
+    minZ: -2.5,
     maxZ: 10,
     fromY: 7.2,
     toY: 7.2,
@@ -187,9 +187,9 @@ export const LAB_SURFACES: readonly LabSurface[] = [
     id: 'b2-bridge-w',
     floor: 'B2',
     minX: -14,
-    maxX: -2.2,
-    minZ: -2.2,
-    maxZ: 2.2,
+    maxX: -2.5,
+    minZ: -2.5,
+    maxZ: 2.5,
     fromY: 7.2,
     toY: 7.2,
     ceilingY: LAB_SHAFT_CEILING_Y,
@@ -551,19 +551,19 @@ export const LAB_BOXES: readonly LabBox[] = [
 
   // === B2 (+7.2m) Cross-Shaft Skybridge, Staff Dormitories & Cafeteria ===
   // Skybridge low safety railings overlooking B4 pit
-  { x: -2.15, z: 6.1, y: 7.2, width: 0.2, depth: 7.8, height: 1.05, kind: 'railing' },
-  { x: 2.15, z: 4.0, y: 7.2, width: 0.2, depth: 12.0, height: 1.05, kind: 'railing' },
-  { x: -8.1, z: 2.15, y: 7.2, width: 11.8, depth: 0.2, height: 1.05, kind: 'railing' },
-  { x: -5.9, z: -2.15, y: 7.2, width: 16.2, depth: 0.2, height: 1.05, kind: 'railing' },
+  { x: -2.45, z: 6.25, y: 7.2, width: 0.2, depth: 7.5, height: 1.05, kind: 'railing' },
+  { x: 2.45, z: 3.75, y: 7.2, width: 0.2, depth: 12.5, height: 1.05, kind: 'railing' },
+  { x: -8.25, z: 2.45, y: 7.2, width: 11.5, depth: 0.2, height: 1.05, kind: 'railing' },
+  { x: -5.75, z: -2.45, y: 7.2, width: 16.5, depth: 0.2, height: 1.05, kind: 'railing' },
   // West wing outer shell (x=-28, z: -10..17)
   { x: -28.3, z: 3.5, y: 7.2, width: 0.6, depth: 27.6, height: 3.85, kind: 'wall' },
   { x: -21.0, z: 17.3, y: 7.2, width: 15.2, depth: 0.6, height: 3.85, kind: 'wall' },
   // Cafeteria North wall z=-10 (Door 8 gap x: -22.1..-18.9)
   { x: -25.1, z: -10.0, y: 7.2, width: 6.0, depth: 0.5, height: 3.85, kind: 'wall' },
   { x: -16.4, z: -10.0, y: 7.2, width: 5.0, depth: 0.5, height: 3.85, kind: 'wall' },
-  // Cafeteria / Dorm Hall East wall x=-14 (open bridge entry z: -2.2..2.2, glass wall elsewhere)
-  { x: -14.0, z: -6.1, y: 7.2, width: 0.35, depth: 7.8, height: 3.85, kind: 'glass_wall' },
-  { x: -14.0, z: 9.6, y: 7.2, width: 0.35, depth: 14.8, height: 3.85, kind: 'glass_wall' },
+  // Cafeteria / Dorm Hall East wall x=-14 (open bridge entry z: -2.5..2.5, glass wall elsewhere)
+  { x: -14.0, z: -6.25, y: 7.2, width: 0.35, depth: 7.5, height: 3.85, kind: 'glass_wall' },
+  { x: -14.0, z: 9.75, y: 7.2, width: 0.35, depth: 14.5, height: 3.85, kind: 'glass_wall' },
   // Cafeteria <-> Dorm Wing wall z=3 (Door 7 gap x: -18.1..-14.9)
   { x: -23.5, z: 3.0, y: 7.2, width: 10.2, depth: 0.45, height: 3.85, kind: 'wall' },
   { x: -14.45, z: 3.0, y: 7.2, width: 0.9, depth: 0.45, height: 3.85, kind: 'wall' },

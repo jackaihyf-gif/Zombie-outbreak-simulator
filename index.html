@@ -378,7 +378,8 @@
       border-radius: 9px;
       box-shadow: 0 6px 24px rgba(0, 0, 0, 0.32);
     }
-    #police-radio.in-first-person { bottom: 88px; }
+    #police-radio.in-first-person { bottom: 96px; }
+    #police-radio.in-first-person #police-radio-log { max-height: 116px; }
     #police-radio summary {
       padding: 7px 10px;
       color: #7dd3fc;
@@ -995,8 +996,13 @@
       text-align: right;
     }
     body:has(#fps-hud.active) #crisis-banner {
-      top: auto;
-      bottom: 108px;
+      top: 66px;
+      left: 16px;
+      bottom: auto;
+      transform: none;
+      min-width: 0;
+      max-width: 340px;
+      text-align: left;
       pointer-events: none;
       cursor: default;
     }

@@ -356,7 +356,7 @@ export class OutbreakSimulation {
     goalZ: number,
     allowLockedDoors = false
   ): Vec2[] | null {
-    if (this.pathsComputedThisTick >= 36) return null;
+    if (this.pathsComputedThisTick >= 240) return null;
     this.pathsComputedThisTick++;
     const canUseShafts = agent.role === 'infected' && agent.zombieVariant === 'stalker';
     const path3d = findLabPath3D(
@@ -4982,7 +4982,16 @@ export class OutbreakSimulation {
     const gz = stageOneSafeZone ? -3.0 + (a.id % 4) * 3.2 : -21.0;
 
     if (a.repathCooldown <= 0 && a.pathIndex >= a.path.length) {
-      const path = this.requestLabPath(a, gx, gy, gz, false);
+      let path = this.requestLabPath(a, gx, gy, gz, false);
+      if ((!path || path.length === 0) && !stageOneSafeZone) {
+        path = this.requestLabPath(
+          a,
+          -18.5 - (a.id % 4) * 1.4,
+          7.2,
+          -3.5 + (a.id % 3) * 3.0,
+          false
+        );
+      }
       if (path?.length) {
         a.path = path;
         a.pathIndex = 0;
@@ -4998,8 +5007,10 @@ export class OutbreakSimulation {
       : 'Holding at B1 Ops Extraction Gate';
     if (a.pathIndex < a.path.length) {
       this.moveAlongPath(a, a.baseSpeed * 1.3, dt);
-    } else {
+    } else if (Math.abs(a.climbY - gy) <= 1.2 && Math.hypot(a.x - gx, a.z - gz) < 12) {
       this.steerTowards(a, gx, gz, a.baseSpeed * 1.25, dt);
+    } else if (a.climbY >= 6.8 && a.climbY <= 7.8 && a.x > -14.5 && a.z >= -2.6 && a.z <= 2.6) {
+      this.steerTowards(a, -16.0, 0, a.baseSpeed * 1.25, dt);
     }
     return true;
   }
@@ -9353,6 +9364,21 @@ export class OutbreakSimulation {
             this.constrainKtxMove(z, oldX, oldZ);
             this.constrainLabMove(z, oldX, oldZ);
             shoved++;
+          }
+        }
+        if (this.isLabFacility) {
+          for (let i = 0; i < near.length; i++) {
+            const ally = near[i];
+            if (!ally.isAlive || ally.id === player.id || ally.role === 'infected' || Math.abs(ally.climbY - player.climbY) > 1.3) continue;
+            const dx = ally.x - player.x;
+            const dz = ally.z - player.z;
+            const d = Math.hypot(dx, dz);
+            if (d > 2.6) continue;
+            const sideSign = ally.id % 2 === 0 ? 1 : -1;
+            const oldX = ally.x, oldZ = ally.z;
+            ally.x += -fZ * 1.4 * sideSign + (d > 0.01 ? (dx / d) * 0.45 : fX * 0.45);
+            ally.z += fX * 1.4 * sideSign + (d > 0.01 ? (dz / d) * 0.45 : fZ * 0.45);
+            this.constrainLabMove(ally, oldX, oldZ);
           }
         }
         this.pushEffect({
